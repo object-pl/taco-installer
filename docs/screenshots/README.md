@@ -12,3 +12,5 @@ Taken on the Windows VM `taco-win11` by `scripts/windows-vm-test.sh --screenshot
 | `progress-downloading.png` | Progress while a package downloads, with its bar and Cancel. |
 | `progress-finished.png` | Progress after an update. |
 | `settings.png` | Settings: channel, proxy, keeping downloads, Remove everything. |
+
+`bootstrapper-window.png` is a different kind of picture: the window that `TacoSetup.exe` opened in the Windows VM, after it was downloaded from GitHub Releases (`preview`) and started with no options. It shows the real preview feed (publish time in the header), the channel `preview` and the installer version `0.1.0-preview.20261202.3` in the footer. `scripts/e2e-published.sh --windows` takes it.

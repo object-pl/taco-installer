@@ -7,7 +7,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    branches: [night/installer-release] # TEMPORARY: remove before merging
   schedule:
     # Before the feed of taco-editor is written (01:23 UTC), so the feed of the night carries this build.
     - cron: "23 0 * * *"
