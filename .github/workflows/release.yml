@@ -1,0 +1,180 @@
+name: Release
+
+# stable: a `v*` tag publishes that version as a release.
+# preview: every night, from develop, and on request (workflow_dispatch, from the branch picked); it replaces the
+# assets of the rolling pre-release `preview`.
+# What each publishes and how taco-editor's feed learns about it: docs/release.md.
+on:
+  push:
+    tags: ["v*"]
+    branches: [night/installer-release] # TEMPORARY: remove before merging
+  schedule:
+    # Before the feed of taco-editor is written (01:23 UTC), so the feed of the night carries this build.
+    - cron: "23 0 * * *"
+  workflow_dispatch:
+
+# One publish at a time: the assets of the rolling `preview` release are replaced in place.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  meta:
+    name: channel and version
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.meta.outputs.channel }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      ref: ${{ steps.meta.outputs.ref }}
+    steps:
+      - id: meta
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            channel=stable
+            tag="$GITHUB_REF_NAME"
+            ref="$GITHUB_REF"
+          else
+            channel=preview
+            tag=preview
+            # The schedule runs on the default branch's workflow file, and builds develop.
+            if [ "$GITHUB_EVENT_NAME" = schedule ]; then ref=develop; else ref="$GITHUB_REF"; fi
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.ref }}
+          sparse-checkout: Cargo.toml
+          sparse-checkout-cone-mode: false
+      - id: version
+        run: |
+          if [ "${{ steps.meta.outputs.channel }}" = stable ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            # The preview of version 0.1.0 is 0.1.0-preview.<date>.<run>: older than 0.1.0 and newer than the preview
+            # of the night before (semver compares the numbers one by one).
+            base="$(sed -n 's/^version = "\([0-9.]*\)".*/\1/p' Cargo.toml | head -1)"
+            version="$base-preview.$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.target }}
+    needs: meta
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          # The oldest image still offered: the programs need its glibc (2.35) or newer.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    env:
+      # The C runtime is linked in on Windows, so the programs start without the VC++ redistributable. A program of
+      # the rolling preview release follows the preview feed unless told otherwise (crates/engine/src/lib.rs).
+      RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
+      TACO_DEFAULT_CHANNEL: ${{ needs.meta.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.ref }}
+      - name: System libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev zstd
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Version
+        shell: bash
+        run: |
+          # The programs report this version and compare it with the feed's installer block to update themselves.
+          sed -i '0,/^version = ".*"/s//version = "${{ needs.meta.outputs.version }}"/' Cargo.toml
+          grep -n '^version' Cargo.toml
+      # No --locked: the version of the workspace crates in Cargo.lock changes with the line above, nothing else does.
+      - run: cargo build --release -p taco-installer -p taco-installer-window -p taco-setup
+      - name: Check the programs start
+        shell: bash
+        run: |
+          ext=""; [ "$RUNNER_OS" = Windows ] && ext=.exe
+          out="$(target/release/taco-installer$ext --version)"
+          echo "$out"
+          [ "$out" = "taco-installer ${{ needs.meta.outputs.version }}" ]
+          # On Windows taco-setup and the window are GUI programs without a console, so only the console program runs.
+          if [ "$RUNNER_OS" = Linux ]; then target/release/taco-setup --version; fi
+      - name: Archive and bootstrapper
+        shell: bash
+        run: scripts/package-release.sh "${{ matrix.target }}" "${{ needs.meta.outputs.version }}" target/release dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    name: release assets and manifest
+    needs: [meta, build]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CHANNEL: ${{ needs.meta.outputs.channel }}
+      VERSION: ${{ needs.meta.outputs.version }}
+      TAG: ${{ needs.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Manifest
+        run: |
+          # The `installer` block of taco-editor's feed, one file per channel.
+          scripts/write-manifest.sh "$GITHUB_REPOSITORY" "$TAG" "$VERSION" dist "dist/installer-$CHANNEL.json"
+          ls -l dist
+      - name: Release assets
+        run: |
+          sha="$(git rev-parse HEAD)"
+          if [ "$CHANNEL" = preview ]; then
+            # The rolling release: its tag moves to the commit that was built.
+            git push --force origin "$sha:refs/tags/$TAG"
+            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --latest=false \
+              --title "Taco Installer preview" --notes "placeholder"
+            gh release edit "$TAG" --notes "Nightly preview of develop. Version $VERSION, commit $sha. TacoSetup.exe (Windows) and taco-setup (Linux) follow the preview feed. The other files are the installer package archives and installer-preview.json, which the feed of taco-editor reads."
+          else
+            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "Taco Installer $VERSION" \
+              --notes "TacoSetup.exe (Windows) and taco-setup (Linux) install Taco from the stable feed. Windows SmartScreen warns once because the program is not code-signed yet. The other files are the installer package archives and installer-stable.json, which the feed of taco-editor reads."
+          fi
+          # The archives go up first and the manifest last, so a manifest never names a file that is not there yet.
+          gh release upload "$TAG" dist/taco-installer-* dist/TacoSetup.exe dist/taco-setup --clobber
+          gh release upload "$TAG" "dist/installer-$CHANNEL.json" "dist/installer-$CHANNEL.json.sha256" --clobber
+          if [ "$CHANNEL" = preview ]; then
+            # The files of the earlier nights go after the new ones are in place.
+            gh release view "$TAG" --json assets --jq '.assets[].name' | while read -r asset; do
+              [ -e "dist/$asset" ] || gh release delete-asset "$TAG" "$asset" --yes
+            done
+          fi
+      - name: Check the published manifest
+        run: |
+          # What taco-editor's release workflow will read: the manifest, and every archive it names.
+          if [ "$CHANNEL" = preview ]; then url="https://github.com/$GITHUB_REPOSITORY/releases/download/preview"
+          else url="https://github.com/$GITHUB_REPOSITORY/releases/latest/download"; fi
+          mkdir check && cd check
+          curl -fsSL --retry 5 --retry-delay 5 -O "$url/installer-$CHANNEL.json" -O "$url/installer-$CHANNEL.json.sha256"
+          sha256sum -c "installer-$CHANNEL.json.sha256"
+          jq -r '.packages[] | "\(.url) \(.sha256) \(.size)"' "installer-$CHANNEL.json" | while read -r u s z; do
+            curl -fsSL --retry 5 --retry-delay 5 -o archive "$u"
+            [ "$(sha256sum archive | cut -d' ' -f1)" = "$s" ] && [ "$(stat -c %s archive)" = "$z" ] || { echo "mismatch: $u"; exit 1; }
+            echo "ok: $u"
+          done

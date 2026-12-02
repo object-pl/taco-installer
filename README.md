@@ -10,6 +10,15 @@ Phases I1 and I2 are implemented: the engine, the command line, the window and t
 | `taco-installer-window` | The window. On Windows a GUI program, so no console window opens. |
 | `taco-installer` | The command line. Without a command it starts `taco-installer-window` from the same folder. |
 
+## Download
+
+| System | File |
+|---|---|
+| Windows | [TacoSetup.exe](https://github.com/object-pl/taco-installer/releases/latest/download/TacoSetup.exe) |
+| Linux | [taco-setup](https://github.com/object-pl/taco-installer/releases/latest/download/taco-setup), then `chmod +x taco-setup` |
+
+The nightly preview is at `https://github.com/object-pl/taco-installer/releases/tag/preview` (same file names, built to follow the preview feed). `TacoSetup.exe` is not code-signed yet, so Windows SmartScreen warns once. What the releases contain and how the feed of Taco learns about the installer: [docs/release.md](docs/release.md).
+
 ## Build
 
 ```
@@ -18,7 +27,7 @@ cargo build --release
 
 The programs are in `target/release`. Rust 1.91 or newer. On Linux the window needs the development files of fontconfig (`libfontconfig1-dev`, `fontconfig-devel`); the programs load X11, Wayland and Vulkan at run time.
 
-The published name of the Windows bootstrapper is `TacoSetup.exe`: the release workflow copies `taco-setup.exe` under that name.
+The published name of the Windows bootstrapper is `TacoSetup.exe`: the release workflow copies `taco-setup.exe` under that name. Setting `TACO_DEFAULT_CHANNEL=preview` while building makes `preview` the channel used when nothing else names one (the preview release is built that way).
 
 The release public key is compiled in (`RELEASE_PUBLIC_KEY_HEX` in `crates/engine/src/keys.rs`). `--feed-key <64 hex digits>` replaces it, for tests and for a mirror with its own key.
 
