@@ -6,10 +6,9 @@ use crate::error::{Error, Result};
 
 /// The public key of the Taco release key, as 64 hex digits.
 ///
-/// TODO(release key): this is a placeholder. The release workflow of taco-editor generates the key
-/// (`keys/release.pub` there); put its hex here, and nowhere else. While the placeholder is in place the
-/// installer refuses to check a feed unless `--feed-key` names a key.
-pub const RELEASE_PUBLIC_KEY_HEX: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+/// The same key as `keys/release.pub` of taco-editor (base64 there), generated on 2026-12-02. The
+/// installer refuses a feed it does not sign unless `--feed-key` names another key.
+pub const RELEASE_PUBLIC_KEY_HEX: &str = "a4a456ee5e7fa7b7a393e7feb7bba57cb1737cbccf9a508eb39a765c3485bb35";
 
 pub fn hex_encode(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -71,8 +70,10 @@ mod tests {
     }
 
     #[test]
-    fn placeholder_is_refused_without_override() {
-        assert!(matches!(trusted_keys(None, &[]), Err(Error::KeyNotSet)));
+    fn the_release_key_is_trusted_without_override() {
+        let keys = trusted_keys(None, &[]).unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(hex_encode(keys[0].as_bytes()), RELEASE_PUBLIC_KEY_HEX);
     }
 
     #[test]
