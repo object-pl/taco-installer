@@ -501,7 +501,14 @@ fn installed(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
                     FeedState::Ready(f) => newer_version(f, &r.id, &r.version),
                     _ => None,
                 };
-                items.push((card(cx, app, r, update), CARD_H));
+                let feed_notes = match &vm.feed {
+                    FeedState::Ready(f) => f.package(&r.id).and_then(|p| p.notes.clone()),
+                    _ => None,
+                };
+                // The notes of the new version when there is one to install, else those of the installed version.
+                let notes =
+                    if update.is_some() { feed_notes.or(r.notes.clone()) } else { r.notes.clone().or(feed_notes) };
+                items.push((card(cx, app, r, update, notes), CARD_H));
             }
         }
     }
@@ -517,7 +524,7 @@ fn installed(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
         .bg(t.canvas)
 }
 
-fn card(cx: &Cx, app: &App, r: &crate::worker::Row, update: Option<String>) -> Element {
+fn card(cx: &Cx, app: &App, r: &crate::worker::Row, update: Option<String>, notes: Option<String>) -> Element {
     let title = product_title(&r.id, &r.title);
     let id = r.id.clone();
     let mut version = format!("Version {}", r.version);
@@ -592,7 +599,7 @@ fn card(cx: &Cx, app: &App, r: &crate::worker::Row, update: Option<String>) -> E
             },
         ));
     }
-    if let Some(url) = r.notes.clone() {
+    if let Some(url) = notes {
         let app = *app;
         buttons = buttons.child(action(
             cx,
@@ -766,9 +773,13 @@ fn modify(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
                 format!("on the disk {}", size_text(plan.disk))
             };
             lines.push(plain(cx, format!("Download {}, {disk}.", size_text(plan.download))));
-            for PlanItem { id, version, dependency, download, .. } in &plan.items {
+            for PlanItem { id, version, from, dependency, download, .. } in &plan.items {
                 let why = if *dependency { " (needed by another package)" } else { "" };
-                lines.push(muted(cx, format!("{id} {version}, {}{why}", size_text(*download))));
+                let change = match from {
+                    Some(from) => format!("{id} {from} to {version}"),
+                    None => format!("{id} {version}"),
+                };
+                lines.push(muted(cx, format!("{change}, download {}{why}", size_text(*download))));
             }
         }
     }

@@ -94,6 +94,10 @@ pub struct Entry {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
+    /// A path that has to exist for an autostart program to start (a systemd `ConditionPathExists`); the node
+    /// needs the group of this device. `{config}` in it, and in `args`, is the settings folder of Taco.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when_exists: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

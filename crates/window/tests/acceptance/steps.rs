@@ -72,6 +72,10 @@ fn has(tree: &TreeSnapshot, role: &str, label: &str) -> bool {
 
 // ---- Given ----
 
+step!(packages_about, |w, a| {
+    w.padding = a[0].parse::<usize>().expect("a number of megabytes") * 1_000_000;
+});
+
 step!(feed_with_editor, |w, a| {
     w.channel = a[0].to_string();
     w.spec = None;
@@ -124,10 +128,22 @@ step!(feed_wrong_checksum, |w, a| {
 });
 
 step!(workload_installed, |w, _a| {
-    let mut installer = Installer::open(w.options()).expect("the installer opens");
-    let feed = installer.fetch_feed().expect("the feed");
-    installer.install(&feed, &["editor".to_string()], &[]).expect("the install");
-    drop(installer);
+    // The window reads the feed on its own thread and holds the install folder while it does; try again until it lets go.
+    let mut tries = 0;
+    loop {
+        let mut installer = Installer::open(w.options()).expect("the installer opens");
+        match installer.fetch_feed() {
+            Ok(feed) => {
+                installer.install(&feed, &["editor".to_string()], &[]).expect("the install");
+                break;
+            }
+            Err(taco_installer_engine::Error::Locked(_)) if tries < 100 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => panic!("the feed: {e}"),
+        }
+    }
     if w.window.is_some() {
         ok(w.click("Button", "Refresh the feed"));
         ok(w.wait_for("the feed", WAIT, |t| sees(t, "Feed of")));
@@ -331,6 +347,7 @@ pub fn collection() -> Collection<WindowWorld> {
     let mut c = Collection::new();
     let both: Vec<(String, Run)> = vec![
         (format!(r#"^a signed (stable|preview) feed with the editor workload at version {Q}$"#), feed_with_editor),
+        (format!(r#"^the editor and the node are about {Q} MB each$"#), packages_about),
         (format!(r#"^the feed is replaced by one at version {Q}$"#), feed_replaced),
         (format!(r#"^the feed also offers {Q} at version {Q}(?: depending on {Q})?$"#), feed_also_offers),
         (format!(r#"^the feed gives {Q} the release notes {Q}$"#), feed_notes),

@@ -44,7 +44,10 @@ pub type FileSpec = (&'static str, Vec<u8>, bool);
 pub fn make_zip(files: &[(&str, Vec<u8>, bool)]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, bytes, exec) in files {
-        let options = zip::write::SimpleFileOptions::default().unix_permissions(if *exec { 0o755 } else { 0o644 });
+        // Stored, not deflated: some tests pack a whole program, and compressing it only slows them down.
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored)
+            .unix_permissions(if *exec { 0o755 } else { 0o644 });
         zip.start_file(*name, options).unwrap();
         zip.write_all(bytes).unwrap();
     }

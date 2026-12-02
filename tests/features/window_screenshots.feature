@@ -4,7 +4,8 @@ Feature: Screenshots of every screen
   the real renderer and committed to docs/screenshots. The data is a fake feed.
 
   Scenario: Each screen
-    Given a signed stable feed with the editor workload at version "1.0.0"
+    Given the editor and the node are about "6" MB each
+    And a signed stable feed with the editor workload at version "1.0.0"
     And the editor workload is installed
     And the feed is replaced by one at version "1.1.0"
     And the feed gives "taco-editor" the release notes "https://example.com/releases/1.1.0"
@@ -30,3 +31,13 @@ Feature: Screenshots of every screen
     And I press "Update Taco on this computer to 1.1.0"
     And I wait until I see "Finished"
     And I take the screenshot "progress-finished"
+    And the feed also offers the big package "rust-analyzer", which downloads slowly
+    And I press "Refresh the feed"
+    And I select the tab "Available"
+    And I wait until the button "Install rust-analyzer" is shown
+    And I press "Install rust-analyzer"
+    And I press "Apply changes"
+    And I wait until I see "downloading"
+    And I take the screenshot "progress-downloading"
+    And I press "Cancel the operation"
+    And I wait until I see "Cancelled"

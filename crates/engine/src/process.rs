@@ -119,9 +119,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("sub").join("taco");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        std::fs::copy("/bin/sleep", &exe).unwrap();
+        // A shell, which stays the program of the process while it waits for `sleep` (`; true` keeps it from
+        // replacing itself with `sleep`). `sleep` itself may be a multi-call binary that does not run under another name.
+        let shell = ["/bin/sh", "/usr/bin/sh"].into_iter().find(|p| Path::new(p).exists()).unwrap();
+        std::fs::copy(shell, &exe).unwrap();
         assert!(running_in(dir.path()).is_empty());
-        let mut child = Command::new(&exe).arg("30").stdout(Stdio::null()).spawn().unwrap();
+        let mut child = Command::new(&exe).args(["-c", "sleep 30; true"]).stdout(Stdio::null()).spawn().unwrap();
         let found = running_in(dir.path());
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].pid, child.id());

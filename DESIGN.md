@@ -104,9 +104,12 @@ belong to the release of their version.
   their upstream URL and the checksum that the release workflow computed. The installer downloads them
   from upstream and checks that checksum.
 - A package target may carry `entries`, the system entries it needs, from the fixed list `shortcut`, `launcher`,
-  `autostart` (each with `name`, `exe` relative to the package folder, optional `title` and `args`). Without
-  it the installer uses built-in defaults for `taco-editor` and `taco-node`. An archive holds its files at the
-  top level: `.zip` on Windows, `.tar.zst` on Linux. A target may also carry `unpacked`, the size of the
+  `autostart` (each with `name`, `exe` relative to the package folder, optional `title`, `args` and
+  `when_exists`, a path that has to exist for the program to start; `{config}` in them is the settings folder
+  of Taco). Without it the installer uses built-in defaults for `taco-editor`, `taco-node` and `taco-installer`;
+  on Linux the node's default is `taco-node run --group-dir {config}/node`, started once `{config}/node/group.state`
+  exists. An archive holds its files at the top level (a leading `./` folder entry is ignored): `.zip` on
+  Windows, `.tar.zst` on Linux. A target may also carry `unpacked`, the size of the
   unpacked files in bytes, which the window shows as the disk size.
 
 ## Installing

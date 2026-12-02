@@ -69,9 +69,19 @@ fn run(cli: &SetupCli) -> Result<(), String> {
     Ok(())
 }
 
+/// Shows the problem in a message box when the program has nowhere else to say it: started from Explorer or the
+/// Start menu it has no standard error. With one (a terminal, a pipe, a file) the message went there already, and a
+/// box would stop a script until someone pressed OK.
 #[cfg(windows)]
 fn show_error(message: &str) {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    // SAFETY: reads this process's own standard error handle.
+    let stderr = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    if !stderr.is_null() && stderr != INVALID_HANDLE_VALUE {
+        return;
+    }
     let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let (text, title) = (wide(message), wide("Taco Setup"));
     // SAFETY: both strings are NUL-terminated UTF-16 and live until the call returns.

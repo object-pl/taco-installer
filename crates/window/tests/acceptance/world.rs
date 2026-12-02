@@ -26,6 +26,8 @@ pub struct WindowWorld {
     pub channel: String,
     pub spec: Option<FeedSpec>,
     pub day: i64,
+    /// Bytes of incompressible padding that the editor and the node get, so that sizes look like real ones.
+    pub padding: usize,
     pub window: Option<Window>,
     pub hw: HeadlessWindow,
     pub platform: HeadlessPlatform,
@@ -66,6 +68,7 @@ impl World for WindowWorld {
             channel: "stable".into(),
             spec: None,
             day: 0,
+            padding: 0,
             window: None,
             hw,
             platform: HeadlessPlatform::default(),
@@ -117,6 +120,11 @@ impl WindowWorld {
         self.day += 1;
         let mut spec = FeedSpec::with_editor_workload(channel, version);
         spec.published = self.published(self.day);
+        if self.padding > 0 {
+            for p in &mut spec.packages {
+                *p = p.clone().padding(self.padding);
+            }
+        }
         let ours = channel == self.channel;
         if ours && let Some(old) = &self.spec {
             // Packages added by a step stay in the feed.
@@ -278,8 +286,10 @@ pub fn long_program() -> (Vec<u8>, Vec<String>) {
             vec!["-t".into(), "127.0.0.1".into()],
         )
     } else {
-        let sleep =
-            ["/bin/sleep", "/usr/bin/sleep"].into_iter().find(|p| std::path::Path::new(p).exists()).expect("sleep");
-        (std::fs::read(sleep).expect("sleep"), vec!["600".into()])
+        // This test program itself, which `main` turns into a program that waits (see `--taco-test-hold`).
+        (
+            std::fs::read(std::env::current_exe().expect("the test program has a path")).expect("read it"),
+            vec!["--taco-test-hold".into()],
+        )
     }
 }

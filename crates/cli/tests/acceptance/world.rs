@@ -327,7 +327,10 @@ pub fn long_program() -> (Vec<u8>, Vec<String>) {
             vec!["-t".into(), "127.0.0.1".into()],
         )
     } else {
-        let sleep = ["/bin/sleep", "/usr/bin/sleep"].into_iter().find(|p| Path::new(p).exists()).expect("sleep");
-        (std::fs::read(sleep).expect("sleep"), vec!["600".into()])
+        // This test program itself, which `main` turns into a program that waits (see `--taco-test-hold`).
+        (
+            std::fs::read(std::env::current_exe().expect("the test program has a path")).expect("read it"),
+            vec!["--taco-test-hold".into()],
+        )
     }
 }

@@ -38,6 +38,14 @@ fn runs_here(feature: &gherkin::Feature, rule: Option<&gherkin::Rule>, scenario:
 }
 
 fn main() {
+    // A copy of this program started with this argument is the stand-in for a program that keeps running (the
+    // editor, the node). `sleep` would do on most systems, but a multi-call `coreutils` copied under another name
+    // does not run.
+    if std::env::args().nth(1).as_deref() == Some("--taco-test-hold") {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
+    }
     // One machine for the whole run: the settings and the system entries go below this folder. The variables are set
     // before any thread starts.
     let home = tempfile::tempdir().expect("a temporary folder").keep();

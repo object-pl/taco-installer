@@ -33,6 +33,7 @@ pub fn default_entries(id: &str) -> Vec<Entry> {
         exe: exe.into(),
         title: title.map(Into::into),
         args: vec![],
+        when_exists: None,
     };
     match (id, cfg!(windows)) {
         ("taco-editor", true) => vec![
@@ -44,10 +45,14 @@ pub fn default_entries(id: &str) -> Vec<Entry> {
             entry(EntryKind::Shortcut, "taco", "taco", Some("Taco")),
         ],
         ("taco-node", true) => vec![entry(EntryKind::Autostart, "TacoNode", "taco-tray.exe", Some("Taco node"))],
-        ("taco-node", false) => vec![
-            entry(EntryKind::Launcher, "taco-node", "taco-node", None),
-            entry(EntryKind::Autostart, "taco-node", "taco-node", Some("Taco node")),
-        ],
+        ("taco-node", false) => {
+            // `taco-node` does nothing without a command. It runs on the group that the editor or `taco-node init`
+            // made in the settings folder, so the service starts only when that group exists.
+            let mut node = entry(EntryKind::Autostart, "taco-node", "taco-node", Some("Taco node"));
+            node.args = vec!["run".into(), "--group-dir".into(), "{config}/node".into()];
+            node.when_exists = Some("{config}/node/group.state".into());
+            vec![entry(EntryKind::Launcher, "taco-node", "taco-node", None), node]
+        }
         ("taco-installer", true) => vec![
             entry(EntryKind::Shortcut, "Taco Installer", "taco-installer-window.exe", Some("Taco Installer")),
             entry(EntryKind::Launcher, "taco-installer", "taco-installer.exe", None),
@@ -58,6 +63,15 @@ pub fn default_entries(id: &str) -> Vec<Entry> {
         ],
         _ => vec![],
     }
+}
+
+/// `{config}` in an argument or a path is the settings folder of Taco.
+fn expand(layout: &Layout, text: &str) -> String {
+    text.replace("{config}", &layout.config_dir.to_string_lossy())
+}
+
+fn expanded_args(layout: &Layout, args: &[String]) -> Vec<String> {
+    args.iter().map(|a| expand(layout, a)).collect()
 }
 
 fn check_name(name: &str) -> Result<()> {
@@ -203,7 +217,7 @@ mod platform {
                 let title = e.title.clone().unwrap_or_else(|| e.name.clone());
                 let text = format!(
                     "[Desktop Entry]\nType=Application\nName={title}\nExec={}\nTerminal=false\nCategories=Development;\n",
-                    command_line(exe, &e.args)
+                    command_line(exe, &expanded_args(layout, &e.args))
                 );
                 write_atomic(&path, &text)?;
                 out.push(Applied { kind: "file".into(), location: path.to_string_lossy().into_owned(), unit: None });
@@ -212,9 +226,13 @@ mod platform {
                 let unit = format!("{}.service", e.name);
                 let path = layout.unit_dir.join(&unit);
                 let title = e.title.clone().unwrap_or_else(|| e.name.clone());
+                let condition = match &e.when_exists {
+                    Some(p) => format!("ConditionPathExists={}\n", expand(layout, p)),
+                    None => String::new(),
+                };
                 let text = format!(
-                    "[Unit]\nDescription={title}\n\n[Service]\nExecStart={}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n",
-                    command_line(exe, &e.args)
+                    "[Unit]\nDescription={title}\n{condition}\n[Service]\nExecStart={}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n",
+                    command_line(exe, &expanded_args(layout, &e.args))
                 );
                 write_atomic(&path, &text)?;
                 if ctx.activate {
@@ -396,9 +414,9 @@ mod platform {
                 let shim = bin.join(format!("{}.cmd", e.name));
                 let mut line = if is_gui(exe) { "start \"\" ".to_string() } else { String::new() };
                 line.push_str(&format!("\"{}\"", exe.display()));
-                for a in &e.args {
+                for a in expanded_args(ctx.layout, &e.args) {
                     line.push(' ');
-                    line.push_str(&quote(a));
+                    line.push_str(&quote(&a));
                 }
                 line.push_str(" %*");
                 fs::write(&shim, format!("@echo off\r\n{line}\r\n")).ctx(|| format!("write {}", shim.display()))?;
@@ -416,7 +434,9 @@ mod platform {
                     link.set_working_dir(Some(dir.to_string_lossy().into_owned()));
                 }
                 if !e.args.is_empty() {
-                    link.set_arguments(Some(e.args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")));
+                    link.set_arguments(Some(
+                        expanded_args(ctx.layout, &e.args).iter().map(|a| quote(a)).collect::<Vec<_>>().join(" "),
+                    ));
                 }
                 link.create_lnk(&path).map_err(|e| Error::Other(format!("shortcut {}: {e}", path.display())))?;
                 out.push(Applied { kind: "file".into(), location: path.to_string_lossy().into_owned(), unit: None });
@@ -427,9 +447,9 @@ mod platform {
                     .map_err(|e| registry_error("open the Run key", e))?
                     .0;
                 let mut value = quote(&exe.to_string_lossy());
-                for a in &e.args {
+                for a in expanded_args(ctx.layout, &e.args) {
                     value.push(' ');
-                    value.push_str(&quote(a));
+                    value.push_str(&quote(&a));
                 }
                 key.set_value(&e.name, &value).map_err(|e| registry_error("write the Run key", e))?;
                 out.push(Applied {
@@ -484,16 +504,57 @@ mod platform {
             .status();
     }
 
+    /// Runs `f` with the standard handles of this program not inheritable. `CreateProcess` as Rust calls it lets a
+    /// child inherit every inheritable handle, whatever stdio it was given, so a program started with its stdio on
+    /// NUL still holds the pipes this program writes to.
+    fn without_inherited_std_handles<R>(f: impl FnOnce() -> R) -> R {
+        use windows_sys::Win32::Foundation::{
+            GetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+        };
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        let mut changed = Vec::new();
+        // SAFETY: the handles are this process's own standard handles; the flag is put back after the call.
+        unsafe {
+            for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                let h = GetStdHandle(which);
+                if h.is_null() || h == INVALID_HANDLE_VALUE {
+                    continue;
+                }
+                let mut flags = 0u32;
+                if GetHandleInformation(h, &mut flags) != 0
+                    && flags & HANDLE_FLAG_INHERIT != 0
+                    && SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) != 0
+                {
+                    changed.push(h);
+                }
+            }
+        }
+        let result = f();
+        // SAFETY: as above.
+        unsafe {
+            for h in changed {
+                SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+            }
+        }
+        result
+    }
+
     pub fn restart(ctx: &Context, e: &Entry, exe: &Path) {
         stop(ctx, e);
-        let spawned = Command::new(exe)
-            .args(&e.args)
-            .current_dir(exe.parent().unwrap_or(Path::new(".")))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
-            .spawn();
+        // The node outlives this program. It must not inherit the handles this program got from its caller:
+        // a pipe that a script reads our output through would stay open until the node ends.
+        let spawned = without_inherited_std_handles(|| {
+            Command::new(exe)
+                .args(expanded_args(ctx.layout, &e.args))
+                .current_dir(exe.parent().unwrap_or(Path::new(".")))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
+                .spawn()
+        });
         if let Err(err) = spawned {
             (ctx.warn)(&format!("cannot start {}: {err}", image_name(exe)));
         }
@@ -628,6 +689,7 @@ mod tests {
             exe: "taco".into(),
             title: None,
             args: vec![],
+            when_exists: None,
         }];
         assert!(apply(&ctx, &pkg, &entries).is_err());
         assert_eq!(fs::read(layout.bin_dir.join("taco")).unwrap(), b"mine");

@@ -96,9 +96,11 @@ Per user, without administrator rights. The installer makes them from the feed's
 | Product | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Taco` ("Apps and features") | none |
 | Path | `<root>\bin` added to `Path` in `HKCU\Environment`, announced with `WM_SETTINGCHANGE`; removed with the last shim | none (`~/.local/bin`) |
 
-A command shim starts a GUI program without waiting for it (it reads the PE subsystem of the program) and a console program with waiting. A package target in the feed can carry an `entries` list (`kind` is `shortcut`, `launcher` or `autostart`; `name`; `exe` relative to the package folder; optional `title` and `args`). Without it the installer uses the defaults for `taco-editor`, `taco-node` and `taco-installer`.
+A command shim starts a GUI program without waiting for it (it reads the PE subsystem of the program) and a console program with waiting. A package target in the feed can carry an `entries` list (`kind` is `shortcut`, `launcher` or `autostart`; `name`; `exe` relative to the package folder; optional `title`, `args` and `when_exists`; `{config}` in `args` and `when_exists` is the settings folder of Taco). Without it the installer uses the defaults for `taco-editor`, `taco-node` and `taco-installer`.
 
 Activation: an install or update of `taco-node` starts it (a systemd user unit on Linux, a detached start of the autostart program on Windows), a removal stops it. `--no-activate` leaves that out.
+
+The Linux unit runs `taco-node run --group-dir <settings folder>/node`, because `taco-node` does nothing without a command, and has `ConditionPathExists=<settings folder>/node/group.state`: it starts once the editor or `taco-node init` has made the group of this device. Until then the unit is enabled and inactive. On Windows the autostart program is `taco-tray.exe`, which finds its group by itself.
 
 ### The installer package
 
