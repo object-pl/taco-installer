@@ -1,0 +1,84 @@
+//! Where things go. Everything is per user.
+//!
+//! Windows: the root is `%LOCALAPPDATA%\Programs\Taco`, the Start menu folder is under `%APPDATA%`.
+//! Linux: the root is `$XDG_DATA_HOME/taco` or `~/.local/share/taco`, launchers go to `~/.local/bin`,
+//! `.desktop` files to `$XDG_DATA_HOME/applications`, systemd user units to `$XDG_CONFIG_HOME/systemd/user`.
+
+use std::path::{Path, PathBuf};
+
+use crate::error::{Error, Result};
+
+#[derive(Debug, Clone)]
+pub struct Layout {
+    pub root: PathBuf,
+    /// The editor's settings folder (`TACO_CONFIG_DIR`, `%APPDATA%\Taco`, `$XDG_CONFIG_HOME/taco`, `~/.config/taco`).
+    pub config_dir: PathBuf,
+    /// Windows: the Start menu `Programs` folder. Linux: `~/.local/share/applications`.
+    pub shortcut_dir: PathBuf,
+    /// Linux: `~/.local/bin`. Windows: unused until the PATH entry of phase I2.
+    pub bin_dir: PathBuf,
+    /// Linux: `~/.config/systemd/user`. Windows: unused.
+    pub unit_dir: PathBuf,
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+impl Layout {
+    /// The layout of this user. `root` replaces the default install folder.
+    pub fn detect(root: Option<&Path>) -> Result<Layout> {
+        let layout = if cfg!(windows) { Self::windows(root) } else { Self::linux(root) };
+        layout.ok_or_else(|| Error::Other("cannot find the user's folders (HOME or LOCALAPPDATA is not set)".into()))
+    }
+
+    fn windows(root: Option<&Path>) -> Option<Layout> {
+        let local = env_path("LOCALAPPDATA")?;
+        let roaming = env_path("APPDATA")?;
+        Some(Layout {
+            root: root.map(Path::to_path_buf).unwrap_or_else(|| local.join("Programs").join("Taco")),
+            config_dir: env_path("TACO_CONFIG_DIR").unwrap_or_else(|| roaming.join("Taco")),
+            shortcut_dir: roaming.join("Microsoft").join("Windows").join("Start Menu").join("Programs"),
+            bin_dir: PathBuf::new(),
+            unit_dir: PathBuf::new(),
+        })
+    }
+
+    fn linux(root: Option<&Path>) -> Option<Layout> {
+        let home = env_path("HOME")?;
+        let data = env_path("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local").join("share"));
+        let config = env_path("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
+        Some(Layout {
+            root: root.map(Path::to_path_buf).unwrap_or_else(|| data.join("taco")),
+            config_dir: env_path("TACO_CONFIG_DIR").unwrap_or_else(|| config.join("taco")),
+            shortcut_dir: data.join("applications"),
+            bin_dir: home.join(".local").join("bin"),
+            unit_dir: config.join("systemd").join("user"),
+        })
+    }
+
+    pub fn state_file(&self) -> PathBuf {
+        self.root.join("state.json")
+    }
+
+    pub fn lock_file(&self) -> PathBuf {
+        self.root.join(".lock")
+    }
+
+    pub fn packages_dir(&self) -> PathBuf {
+        self.root.join("packages")
+    }
+
+    pub fn package_dir(&self, id: &str, version: &str) -> PathBuf {
+        self.packages_dir().join(id).join(version)
+    }
+
+    pub fn cache_dir(&self) -> PathBuf {
+        self.root.join("cache")
+    }
+
+    /// The folder of the installer's own copy (the program that the uninstall entry starts).
+    pub fn installer_dir(&self) -> PathBuf {
+        self.root.join("bin")
+    }
+}

@@ -1,0 +1,29 @@
+//! The engine of the Taco Installer.
+//!
+//! It reads the signed feed of Taco releases, resolves packages and workloads, downloads and checks the
+//! archives, installs them into `packages/<id>/<version>`, switches `state.json` atomically, rolls back to the
+//! previous version, repairs files against the checksums it kept, and uninstalls. The window and the command
+//! line are thin layers on top of [`Installer`].
+//!
+//! No program inside a package runs while it is installed. What a package needs from the system comes from
+//! the feed and is made by [`entries`] from a fixed list.
+
+pub mod archive;
+pub mod config;
+pub mod download;
+pub mod entries;
+pub mod error;
+pub mod feed;
+pub mod installer;
+pub mod keys;
+pub mod paths;
+pub mod resolve;
+pub mod state;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
+
+pub use config::InstallConfig;
+pub use error::{Error, Result};
+pub use feed::{Feed, Package, Workload, host_triple};
+pub use installer::{Change, Event, InstalledInfo, Installer, Options, RepairReport, default_feed_url};
+pub use paths::Layout;

@@ -93,6 +93,9 @@ belong to the release of their version.
 - `feed.json.sig` is an Ed25519 signature over the exact bytes of `feed.json`. The public key is compiled
   into the installer; the installer also accepts the next key, which is named in the feed signed by the
   current one, so the key can be rotated without a reinstall.
+  The signature file holds the 64 raw bytes, or the same bytes as hex or base64 text. The next keys are the
+  feed field `next_keys` (hex public keys). Implementation detail: `--feed-key <hex>` replaces the compiled-in key
+  for tests and mirrors.
 - The private key is a GitHub Actions secret of `taco-editor` (`TACO_RELEASE_KEY`) and has an offline copy
   in the company vault. It never appears in a log.
 - `expires` stops an old feed from being replayed: the installer refuses an expired feed and a feed older
@@ -100,6 +103,10 @@ belong to the release of their version.
 - Packages that are not built by Taco (rust-analyzer, Node.js, agents from npm) are named in the feed with
   their upstream URL and the checksum that the release workflow computed. The installer downloads them
   from upstream and checks that checksum.
+- A package target may carry `entries`, the system entries it needs, from the fixed list `shortcut`, `launcher`,
+  `autostart` (each with `name`, `exe` relative to the package folder, optional `title` and `args`). Without
+  it the installer uses built-in defaults for `taco-editor` and `taco-node`. An archive holds its files at the
+  top level: `.zip` on Windows, `.tar.zst` on Linux.
 
 ## Installing
 
@@ -142,6 +149,7 @@ belong to the release of their version.
   taco-installer install --package agent-kilo
   taco-installer update [--all | <package>]
   taco-installer modify --remove agent-claude-code
+  taco-installer rollback <package>
   taco-installer repair
   taco-installer uninstall [--all] [--remove-settings]
   taco-installer export taco.installconfig
