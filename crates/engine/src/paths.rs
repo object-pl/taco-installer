@@ -15,7 +15,8 @@ pub struct Layout {
     pub config_dir: PathBuf,
     /// Windows: the Start menu `Programs` folder. Linux: `~/.local/share/applications`.
     pub shortcut_dir: PathBuf,
-    /// Linux: `~/.local/bin`. Windows: unused until the PATH entry of phase I2.
+    /// Linux: `~/.local/bin`. Windows: `<root>\bin`, the folder that gets the PATH entry (command shims and the
+    /// copy of the installer).
     pub bin_dir: PathBuf,
     /// Linux: `~/.config/systemd/user`. Windows: unused.
     pub unit_dir: PathBuf,
@@ -39,7 +40,7 @@ impl Layout {
             root: root.map(Path::to_path_buf).unwrap_or_else(|| local.join("Programs").join("Taco")),
             config_dir: env_path("TACO_CONFIG_DIR").unwrap_or_else(|| roaming.join("Taco")),
             shortcut_dir: roaming.join("Microsoft").join("Windows").join("Start Menu").join("Programs"),
-            bin_dir: PathBuf::new(),
+            bin_dir: root.map(Path::to_path_buf).unwrap_or_else(|| local.join("Programs").join("Taco")).join("bin"),
             unit_dir: PathBuf::new(),
         })
     }
@@ -80,5 +81,14 @@ impl Layout {
     /// The folder of the installer's own copy (the program that the uninstall entry starts).
     pub fn installer_dir(&self) -> PathBuf {
         self.root.join("bin")
+    }
+
+    /// The installer package, one folder per version: `installer/<version>`.
+    pub fn installer_packages_dir(&self) -> PathBuf {
+        self.root.join("installer")
+    }
+
+    pub fn installer_version_dir(&self, version: &str) -> PathBuf {
+        self.installer_packages_dir().join(version)
     }
 }

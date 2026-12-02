@@ -18,10 +18,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # The window builds from the UI crates of Taco, which need fontconfig to find fonts; the display libraries are
+      # loaded at run time.
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets
-      # Unit tests, the engine tests against a local feed, and the Gherkin features in tests/features.
+      # Unit tests, the engine tests against a local feed, the Gherkin features of the programs and, through the
+      # accessibility tree without a screen, the features of the window. The screenshot feature needs a GPU and a
+      # folder named by TACO_SCREENSHOTS, so it does not run here.
       - run: cargo test --workspace
 
   windows:
@@ -34,7 +39,8 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets
-      # The features check the Start menu shortcut, the Run key and the Uninstall key of the runner's user.
+      # The features check the Start menu shortcut, the Run key, the Uninstall key and the Path of the runner's user,
+      # and start and stop a stand-in node.
       - run: cargo test --workspace
 
   licenses:

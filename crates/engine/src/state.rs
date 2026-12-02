@@ -31,6 +31,9 @@ pub struct State {
     pub workloads: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub packages: BTreeMap<String, Installed>,
+    /// The installer's own package (`installer` block of the feed), in `installer/<version>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer: Option<Installed>,
 }
 
 fn one() -> u32 {
@@ -66,6 +69,9 @@ pub struct Version {
     /// What was actually created for them: file paths or registry values.
     #[serde(default)]
     pub applied: Vec<Applied>,
+    /// Release notes address from the feed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +131,7 @@ mod tests {
             files: BTreeMap::from([("a".to_string(), "b".to_string())]),
             entries: vec![],
             applied: vec![],
+            notes: None,
         }
     }
 

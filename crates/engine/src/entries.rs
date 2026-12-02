@@ -2,7 +2,9 @@
 //! PATH, the autostart of a program, and the uninstall entry of the whole product. The installer makes them
 //! itself from the feed's declaration; no program of a package runs for this.
 //!
-//! Windows: Start menu shortcut (`.lnk`), `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, and
+//! Windows: Start menu shortcut (`.lnk`), a command shim (`<root>\bin\<name>.cmd`) with `<root>\bin` added to the
+//! user's `Path` (`HKCU\Environment`, announced with `WM_SETTINGCHANGE`),
+//! `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, and
 //! `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Taco`.
 //! Linux: a `.desktop` file, a link in `~/.local/bin`, a systemd user unit.
 
@@ -31,20 +33,45 @@ pub fn default_entries(id: &str) -> Vec<Entry> {
         exe: exe.into(),
         title: title.map(Into::into),
         args: vec![],
+        when_exists: None,
     };
     match (id, cfg!(windows)) {
-        ("taco-editor", true) => vec![entry(EntryKind::Shortcut, "Taco", "taco.exe", Some("Taco"))],
+        ("taco-editor", true) => vec![
+            entry(EntryKind::Shortcut, "Taco", "taco.exe", Some("Taco")),
+            entry(EntryKind::Launcher, "taco", "taco.exe", None),
+        ],
         ("taco-editor", false) => vec![
             entry(EntryKind::Launcher, "taco", "taco", None),
             entry(EntryKind::Shortcut, "taco", "taco", Some("Taco")),
         ],
         ("taco-node", true) => vec![entry(EntryKind::Autostart, "TacoNode", "taco-tray.exe", Some("Taco node"))],
-        ("taco-node", false) => vec![
-            entry(EntryKind::Launcher, "taco-node", "taco-node", None),
-            entry(EntryKind::Autostart, "taco-node", "taco-node", Some("Taco node")),
+        ("taco-node", false) => {
+            // `taco-node` does nothing without a command. It runs on the group that the editor or `taco-node init`
+            // made in the settings folder, so the service starts only when that group exists.
+            let mut node = entry(EntryKind::Autostart, "taco-node", "taco-node", Some("Taco node"));
+            node.args = vec!["run".into(), "--group-dir".into(), "{config}/node".into()];
+            node.when_exists = Some("{config}/node/group.state".into());
+            vec![entry(EntryKind::Launcher, "taco-node", "taco-node", None), node]
+        }
+        ("taco-installer", true) => vec![
+            entry(EntryKind::Shortcut, "Taco Installer", "taco-installer-window.exe", Some("Taco Installer")),
+            entry(EntryKind::Launcher, "taco-installer", "taco-installer.exe", None),
+        ],
+        ("taco-installer", false) => vec![
+            entry(EntryKind::Launcher, "taco-installer", "taco-installer", None),
+            entry(EntryKind::Shortcut, "taco-installer", "taco-installer-window", Some("Taco Installer")),
         ],
         _ => vec![],
     }
+}
+
+/// `{config}` in an argument or a path is the settings folder of Taco.
+fn expand(layout: &Layout, text: &str) -> String {
+    text.replace("{config}", &layout.config_dir.to_string_lossy())
+}
+
+fn expanded_args(layout: &Layout, args: &[String]) -> Vec<String> {
+    args.iter().map(|a| expand(layout, a)).collect()
 }
 
 fn check_name(name: &str) -> Result<()> {
@@ -190,7 +217,7 @@ mod platform {
                 let title = e.title.clone().unwrap_or_else(|| e.name.clone());
                 let text = format!(
                     "[Desktop Entry]\nType=Application\nName={title}\nExec={}\nTerminal=false\nCategories=Development;\n",
-                    command_line(exe, &e.args)
+                    command_line(exe, &expanded_args(layout, &e.args))
                 );
                 write_atomic(&path, &text)?;
                 out.push(Applied { kind: "file".into(), location: path.to_string_lossy().into_owned(), unit: None });
@@ -199,9 +226,13 @@ mod platform {
                 let unit = format!("{}.service", e.name);
                 let path = layout.unit_dir.join(&unit);
                 let title = e.title.clone().unwrap_or_else(|| e.name.clone());
+                let condition = match &e.when_exists {
+                    Some(p) => format!("ConditionPathExists={}\n", expand(layout, p)),
+                    None => String::new(),
+                };
                 let text = format!(
-                    "[Unit]\nDescription={title}\n\n[Service]\nExecStart={}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n",
-                    command_line(exe, &e.args)
+                    "[Unit]\nDescription={title}\n{condition}\n[Service]\nExecStart={}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n",
+                    command_line(exe, &expanded_args(layout, &e.args))
                 );
                 write_atomic(&path, &text)?;
                 if ctx.activate {
@@ -258,10 +289,12 @@ mod platform {
     use std::process::{Command, Stdio};
 
     use winreg::RegKey;
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
+    use winreg::types::FromRegValue;
 
     use super::*;
 
+    pub const ENV_KEY: &str = "Environment";
     pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Taco";
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -275,12 +308,122 @@ mod platform {
         Error::io(what.to_string(), e)
     }
 
+    /// True when the program is a Windows GUI program (PE subsystem 2), which a command shim starts without
+    /// waiting for it. Anything that cannot be read as a PE file counts as a console program.
+    fn is_gui(exe: &Path) -> bool {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut f) = fs::File::open(exe) else { return false };
+        let mut head = [0u8; 64];
+        if f.read_exact(&mut head).is_err() || &head[..2] != b"MZ" {
+            return false;
+        }
+        let pe = u32::from_le_bytes([head[60], head[61], head[62], head[63]]) as u64;
+        let mut buf = [0u8; 4 + 20 + 70];
+        if f.seek(SeekFrom::Start(pe)).is_err() || f.read_exact(&mut buf).is_err() || &buf[..4] != b"PE\0\0" {
+            return false;
+        }
+        // The subsystem is 68 bytes into the optional header, which follows the 20 bytes of the file header.
+        u16::from_le_bytes([buf[24 + 68], buf[24 + 69]]) == 2
+    }
+
+    fn same_dir(a: &str, b: &str) -> bool {
+        a.trim().trim_end_matches('\\').eq_ignore_ascii_case(b.trim().trim_end_matches('\\'))
+    }
+
+    /// Tells running programs (Explorer, new terminals) that the environment changed.
+    fn broadcast_environment_change() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+        };
+        let name: Vec<u16> = "Environment\0".encode_utf16().collect();
+        let mut result = 0usize;
+        // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call; the timeout keeps a hung
+        // window from blocking the installer.
+        unsafe {
+            SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                0,
+                name.as_ptr() as isize,
+                SMTO_ABORTIFHUNG,
+                5000,
+                &mut result,
+            );
+        }
+    }
+
+    /// Writes the user's `Path` with the same registry type it had (usually `REG_EXPAND_SZ`).
+    fn write_path(key: &RegKey, value: &str, vtype: winreg::enums::RegType) -> Result<()> {
+        use winreg::types::ToRegValue;
+        let mut raw = value.to_string().to_reg_value();
+        raw.vtype = vtype;
+        key.set_raw_value("Path", &raw).map_err(|e| registry_error("write the user's Path", e))
+    }
+
+    /// Adds `dir` to the user's `Path` unless it is there. Returns whether it changed.
+    pub fn add_to_path(dir: &Path) -> Result<bool> {
+        let key = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(ENV_KEY)
+            .map_err(|e| registry_error("open HKCU\\Environment", e))?
+            .0;
+        let (current, vtype) = match key.get_raw_value("Path") {
+            Ok(raw) => {
+                let vtype = raw.vtype.clone();
+                (String::from_reg_value(&raw).unwrap_or_default(), vtype)
+            }
+            Err(_) => (String::new(), winreg::enums::RegType::REG_EXPAND_SZ),
+        };
+        let dir = dir.to_string_lossy();
+        if current.split(';').any(|p| same_dir(p, &dir)) {
+            return Ok(false);
+        }
+        let next = if current.trim().is_empty() {
+            dir.to_string()
+        } else {
+            format!("{};{dir}", current.trim_end_matches(';'))
+        };
+        write_path(&key, &next, vtype)?;
+        broadcast_environment_change();
+        Ok(true)
+    }
+
+    /// Takes `dir` out of the user's `Path`.
+    pub fn remove_from_path(dir: &Path) -> Result<bool> {
+        let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(ENV_KEY, KEY_SET_VALUE | KEY_READ)
+        else {
+            return Ok(false);
+        };
+        let Ok(raw) = key.get_raw_value("Path") else { return Ok(false) };
+        let vtype = raw.vtype.clone();
+        let current = String::from_reg_value(&raw).unwrap_or_default();
+        let dir = dir.to_string_lossy();
+        let kept: Vec<&str> = current.split(';').filter(|p| !same_dir(p, &dir)).collect();
+        if kept.len() == current.split(';').count() {
+            return Ok(false);
+        }
+        write_path(&key, &kept.join(";"), vtype)?;
+        broadcast_environment_change();
+        Ok(true)
+    }
+
     pub fn apply_one(ctx: &Context, e: &Entry, exe: &Path, out: &mut Vec<Applied>) -> Result<()> {
         match e.kind {
-            EntryKind::Launcher => (ctx.warn)(&format!(
-                "launcher {} is not made on Windows yet (the PATH entry comes with the window, phase I2)",
-                e.name
-            )),
+            EntryKind::Launcher => {
+                let bin = &ctx.layout.bin_dir;
+                fs::create_dir_all(bin).ctx(|| format!("create {}", bin.display()))?;
+                let shim = bin.join(format!("{}.cmd", e.name));
+                let mut line = if is_gui(exe) { "start \"\" ".to_string() } else { String::new() };
+                line.push_str(&format!("\"{}\"", exe.display()));
+                for a in expanded_args(ctx.layout, &e.args) {
+                    line.push(' ');
+                    line.push_str(&quote(&a));
+                }
+                line.push_str(" %*");
+                fs::write(&shim, format!("@echo off\r\n{line}\r\n")).ctx(|| format!("write {}", shim.display()))?;
+                out.push(Applied { kind: "file".into(), location: shim.to_string_lossy().into_owned(), unit: None });
+                add_to_path(bin)?;
+                out.push(Applied { kind: "path".into(), location: bin.to_string_lossy().into_owned(), unit: None });
+            }
             EntryKind::Shortcut => {
                 let path = ctx.layout.shortcut_dir.join(format!("{}.lnk", e.name));
                 fs::create_dir_all(&ctx.layout.shortcut_dir)
@@ -291,7 +434,9 @@ mod platform {
                     link.set_working_dir(Some(dir.to_string_lossy().into_owned()));
                 }
                 if !e.args.is_empty() {
-                    link.set_arguments(Some(e.args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")));
+                    link.set_arguments(Some(
+                        expanded_args(ctx.layout, &e.args).iter().map(|a| quote(a)).collect::<Vec<_>>().join(" "),
+                    ));
                 }
                 link.create_lnk(&path).map_err(|e| Error::Other(format!("shortcut {}: {e}", path.display())))?;
                 out.push(Applied { kind: "file".into(), location: path.to_string_lossy().into_owned(), unit: None });
@@ -302,9 +447,9 @@ mod platform {
                     .map_err(|e| registry_error("open the Run key", e))?
                     .0;
                 let mut value = quote(&exe.to_string_lossy());
-                for a in &e.args {
+                for a in expanded_args(ctx.layout, &e.args) {
                     value.push(' ');
-                    value.push_str(&quote(a));
+                    value.push_str(&quote(&a));
                 }
                 key.set_value(&e.name, &value).map_err(|e| registry_error("write the Run key", e))?;
                 out.push(Applied {
@@ -318,6 +463,17 @@ mod platform {
     }
 
     pub fn remove_one(_ctx: &Context, a: &Applied) -> Result<()> {
+        if a.kind == "path" {
+            // The folder leaves the Path with its last command shim.
+            let dir = Path::new(&a.location);
+            let shims_left = fs::read_dir(dir)
+                .map(|d| d.flatten().any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("cmd"))))
+                .unwrap_or(false);
+            if !shims_left {
+                remove_from_path(dir)?;
+            }
+            return Ok(());
+        }
         if a.kind == "registry" {
             if let Some((key, name)) = a.location.strip_prefix("HKCU\\").and_then(|r| r.split_once('|'))
                 && let Ok(k) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(key, KEY_SET_VALUE)
@@ -348,16 +504,57 @@ mod platform {
             .status();
     }
 
+    /// Runs `f` with the standard handles of this program not inheritable. `CreateProcess` as Rust calls it lets a
+    /// child inherit every inheritable handle, whatever stdio it was given, so a program started with its stdio on
+    /// NUL still holds the pipes this program writes to.
+    fn without_inherited_std_handles<R>(f: impl FnOnce() -> R) -> R {
+        use windows_sys::Win32::Foundation::{
+            GetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+        };
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        let mut changed = Vec::new();
+        // SAFETY: the handles are this process's own standard handles; the flag is put back after the call.
+        unsafe {
+            for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                let h = GetStdHandle(which);
+                if h.is_null() || h == INVALID_HANDLE_VALUE {
+                    continue;
+                }
+                let mut flags = 0u32;
+                if GetHandleInformation(h, &mut flags) != 0
+                    && flags & HANDLE_FLAG_INHERIT != 0
+                    && SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) != 0
+                {
+                    changed.push(h);
+                }
+            }
+        }
+        let result = f();
+        // SAFETY: as above.
+        unsafe {
+            for h in changed {
+                SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+            }
+        }
+        result
+    }
+
     pub fn restart(ctx: &Context, e: &Entry, exe: &Path) {
         stop(ctx, e);
-        let spawned = Command::new(exe)
-            .args(&e.args)
-            .current_dir(exe.parent().unwrap_or(Path::new(".")))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
-            .spawn();
+        // The node outlives this program. It must not inherit the handles this program got from its caller:
+        // a pipe that a script reads our output through would stay open until the node ends.
+        let spawned = without_inherited_std_handles(|| {
+            Command::new(exe)
+                .args(expanded_args(ctx.layout, &e.args))
+                .current_dir(exe.parent().unwrap_or(Path::new(".")))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
+                .spawn()
+        });
         if let Err(err) = spawned {
             (ctx.warn)(&format!("cannot start {}: {err}", image_name(exe)));
         }
@@ -492,6 +689,7 @@ mod tests {
             exe: "taco".into(),
             title: None,
             args: vec![],
+            when_exists: None,
         }];
         assert!(apply(&ctx, &pkg, &entries).is_err());
         assert_eq!(fs::read(layout.bin_dir.join("taco")).unwrap(), b"mine");

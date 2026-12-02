@@ -104,9 +104,13 @@ belong to the release of their version.
   their upstream URL and the checksum that the release workflow computed. The installer downloads them
   from upstream and checks that checksum.
 - A package target may carry `entries`, the system entries it needs, from the fixed list `shortcut`, `launcher`,
-  `autostart` (each with `name`, `exe` relative to the package folder, optional `title` and `args`). Without
-  it the installer uses built-in defaults for `taco-editor` and `taco-node`. An archive holds its files at the
-  top level: `.zip` on Windows, `.tar.zst` on Linux.
+  `autostart` (each with `name`, `exe` relative to the package folder, optional `title`, `args` and
+  `when_exists`, a path that has to exist for the program to start; `{config}` in them is the settings folder
+  of Taco). Without it the installer uses built-in defaults for `taco-editor`, `taco-node` and `taco-installer`;
+  on Linux the node's default is `taco-node run --group-dir {config}/node`, started once `{config}/node/group.state`
+  exists. An archive holds its files at the top level (a leading `./` folder entry is ignored): `.zip` on
+  Windows, `.tar.zst` on Linux. A target may also carry `unpacked`, the size of the
+  unpacked files in bytes, which the window shows as the disk size.
 
 ## Installing
 
@@ -119,6 +123,8 @@ belong to the release of their version.
   the feed and done by the installer itself, from a fixed list: a Start-menu or `.desktop` shortcut, the
   autostart of the node (the `Run` key on Windows, a systemd user unit on Linux), an entry in "Apps and
   features" (`HKCU\...\Uninstall\Taco`), a folder on the `PATH`, the `[agents]` entries of `machine.toml`.
+  The `PATH` entry on Windows is `<root>\bin` in the `Path` value of `HKCU\Environment`; each `launcher` entry
+  is a `.cmd` shim in that folder, and the folder leaves the `Path` with its last shim.
 - An update of `taco-editor` waits until the editor is closed; an update of `taco-node` stops the node,
   switches and starts it again. The tray node shows that an update is available and opens the installer.
 - Repair checks every file of the installed versions against the checksums the installer kept, and
@@ -128,19 +134,50 @@ belong to the release of their version.
 
 ## The program
 
-- `TacoSetup.exe` (Windows) and `taco-setup` (Linux) are the bootstrappers: a few MB, they fetch the feed,
-  install the installer and start it. The installer updates itself before it updates anything else.
-- The window is built from `taco-ui`, so it follows the Object design system (square corners, no shadows,
-  IBM Plex, Phosphor Thin icons) and has the same accessibility as the editor (AccessKit, keyboard,
-  NVDA, Orca).
+Three programs, built from one engine crate (`crates/engine`) that all of them call:
+
+- `taco-installer` is the command line. Without a command it starts `taco-installer-window` from the same
+  folder, with the same options. On Windows the two are separate files: a console program that scripts can wait
+  for, and a GUI program that opens no console window. (One file cannot be both: a GUI program is not waited for
+  by `cmd` and has no console of its own.)
+- `taco-installer-window` is the window.
+- `taco-setup` (`TacoSetup.exe` on Windows) is the bootstrapper: a few MB. It fetches the feed, checks it,
+  installs the installer package into `<root>/installer/<version>`, makes the Start menu and "Apps and
+  features" entries and starts the window. It installs nothing else; the packages are chosen in the window.
+  Without a console it reports problems in a message box.
+
+The installer package is the `installer` block of the feed: a version and, per platform, an archive with
+`taco-installer` and `taco-installer-window`. The block is optional. The bootstrapper refuses a feed without
+it ("no installer"); the other programs ignore its absence. The installer updates itself before it updates
+anything else: when the block names a newer version than the running program, the package is unpacked next to
+the running one (a running program is never overwritten) and the work goes on in the new program. The command
+line runs it with the same arguments and returns its exit code; the window starts the new window and closes. A
+program that an update started carries `TACO_INSTALLER_UPDATED` in its environment and does not update again.
+
+- The window is built from `taco-ui` (pinned by commit of `object-pl/taco-editor`), so it follows the Object
+  design system (square corners, no shadows, IBM Plex, Phosphor Thin icons) and has the same accessibility as
+  the editor (AccessKit, keyboard, NVDA, Orca). The fonts are compiled in. Each screen is a tab, so the tab
+  strip is the navigation.
 - Screens:
-  - **Installed**: one card per product (Taco on this computer, the node, each paired Android device),
-    with the version, "Update", "Modify", "Repair", "Uninstall" and "Release notes".
-  - **Available**: the products that are not installed.
-  - **Modify**: the "Workloads" and "Individual components" tabs, the download and disk size, and the
-    install location.
-  - **Progress**: the download and install of each package, cancellable.
-  - **Settings**: the channel (stable or preview), the proxy, keeping the downloaded archives.
+  - **Installed**: one card per installed package (Taco on this computer, the node; each paired Android device
+    comes with phase I3), with the version, "Update" when the feed has a newer one, "Modify", "Repair",
+    "Uninstall" (after a question) and "Release notes".
+  - **Available**: the packages of the feed that are not installed, each with "Install".
+  - **Modify**: the "Workloads" and "Individual components" tabs, the download and disk size, the packages
+    that come in as dependencies, and the install location (editable until the first install). The disk size
+    is the feed's optional `unpacked` field, or three times the download as an estimate.
+  - **Progress**: a row for each package (waiting, downloading, unpacking, done), cancellable while a download
+    runs. A cancelled job leaves what was installed as it was and keeps partly downloaded archives.
+  - **Settings**: the channel (stable or preview), the proxy, keeping the downloaded archives, and "Remove
+    everything". The settings are saved in `installer.json` in the settings folder of Taco; the command line
+    reads them for what its options leave open.
+- The window runs jobs on a worker thread. `engine::job::Job` is the one description of an operation (install,
+  update, modify, remove, rollback, repair, uninstall); the command line builds a `Job` from its arguments, the
+  window from its ticked boxes, and both call `job::run`.
+- The editor is replaced only when it is closed: before it switches, repairs, rolls back or removes
+  `taco-editor`, the engine looks for a running program whose file is inside `packages/taco-editor` and, if
+  there is one, stops with an error that names it. The command line offers to try again at a terminal; the
+  window shows a Retry button.
 - The command line uses the same engine:
 
   ```
@@ -183,7 +220,8 @@ iPad gets the editor or only the browser client (phase 9 already runs in Safari)
   for `taco-editor` and `taco-node`. The release workflow in `taco-editor` that builds the archives and
   publishes the preview feed every night.
 - **I2, the window.** The `taco-ui` window with the screens above, the bootstrappers, the "Apps and features"
-  entry, the autostart, self-update.
+  entry, the autostart, self-update, waiting for the editor to close, the Windows `PATH` entry and tests of
+  activation. Done (see README).
 - **I3, the other packages.** rust-analyzer, Node.js and the two agents with their `machine.toml` entries;
   `taco-android` over `adb`, with pairing.
 - **I4, modules.** `.taco` files from phase 11 of Taco, once that phase has its format; the
@@ -191,4 +229,5 @@ iPad gets the editor or only the browser client (phase 9 already runs in Safari)
 - **I5, Apple**, when Taco runs there and the owner has decided on the account.
 
 Each phase is finished when its Gherkin scenarios in `tests/features` pass on the Windows VM and on Linux
-(LAPTOP-MZ1), as in Taco.
+(LAPTOP-MZ1), as in Taco. The window's scenarios are the features tagged `@window`; they drive the accessibility
+tree without a screen.

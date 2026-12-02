@@ -8,6 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use time::OffsetDateTime;
 
@@ -19,6 +21,7 @@ use crate::error::{Error, IoContext, Result};
 use crate::feed::{self, Feed, Package, host_triple};
 use crate::keys::trusted_keys;
 use crate::paths::Layout;
+use crate::process;
 use crate::resolve;
 use crate::state::{Applied, Installed, State, Version};
 
@@ -31,7 +34,8 @@ pub fn default_feed_url(channel: &str) -> String {
 pub struct Options {
     /// Replaces the default install folder.
     pub root: Option<PathBuf>,
-    /// Replaces the GitHub Releases address of the feed (the `.sig` file is next to it).
+    /// Replaces the GitHub Releases address of the feed (the `.sig` file is next to it). `{channel}` in it is
+    /// replaced by the channel in use.
     pub feed_url: Option<String>,
     /// A hex public key that replaces the compiled-in release key. For tests and for mirrors with their own key.
     pub feed_key: Option<String>,
@@ -43,6 +47,11 @@ pub struct Options {
     pub activate: bool,
     /// This program, copied next to the install so that the uninstall entry has something to start (Windows).
     pub installer_exe: Option<PathBuf>,
+    /// An HTTP proxy (`http://host:port`) for the feed and the downloads. Without one the usual `HTTPS_PROXY` and
+    /// `HTTP_PROXY` variables apply.
+    pub proxy: Option<String>,
+    /// Another thread sets this to stop the operation at the next chunk of a download or the next package.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Default for Options {
@@ -55,18 +64,52 @@ impl Default for Options {
             keep_downloads: false,
             activate: true,
             installer_exe: None,
+            proxy: None,
+            cancel: None,
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    Download { id: String, done: u64, total: u64 },
-    Installed { id: String, version: String },
-    Updated { id: String, from: String, to: String },
-    RolledBack { id: String, from: String, to: String },
-    Removed { id: String, version: String },
-    Repaired { id: String, version: String, files: usize },
+    /// A package starts: its download is about `size` bytes (0 when the feed does not say).
+    Begin {
+        id: String,
+        version: String,
+        size: u64,
+    },
+    Download {
+        id: String,
+        done: u64,
+        total: u64,
+    },
+    /// The archive is complete and checked; the files are being unpacked.
+    Unpacking {
+        id: String,
+    },
+    Installed {
+        id: String,
+        version: String,
+    },
+    Updated {
+        id: String,
+        from: String,
+        to: String,
+    },
+    RolledBack {
+        id: String,
+        from: String,
+        to: String,
+    },
+    Removed {
+        id: String,
+        version: String,
+    },
+    Repaired {
+        id: String,
+        version: String,
+        files: usize,
+    },
     Note(String),
 }
 
@@ -94,7 +137,63 @@ pub struct InstalledInfo {
     pub previous: Option<String>,
     pub explicit: bool,
     pub title: String,
+    /// Release notes address, when the feed gave one.
+    pub notes: Option<String>,
 }
+
+/// What an operation would download and put on the disk.
+#[derive(Debug, Clone, Default)]
+pub struct Plan {
+    pub items: Vec<PlanItem>,
+    /// Bytes to download.
+    pub download: u64,
+    /// Bytes on the disk after unpacking.
+    pub disk: u64,
+    /// True when some `disk` figure is an estimate because the feed does not give the unpacked size.
+    pub disk_estimated: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PlanItem {
+    pub id: String,
+    pub title: String,
+    pub version: String,
+    /// The installed version this replaces.
+    pub from: Option<String>,
+    pub download: u64,
+    pub disk: u64,
+    /// Pulled in by another package, not asked for.
+    pub dependency: bool,
+}
+
+/// The installer's own package, as installed.
+#[derive(Debug, Clone)]
+pub struct InstalledInstaller {
+    pub version: String,
+    pub dir: PathBuf,
+    /// The command line program.
+    pub cli: PathBuf,
+    /// The window program.
+    pub window: PathBuf,
+    /// False when that version was installed already.
+    pub changed: bool,
+}
+
+/// The package a feed offers for the installer itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallerOffer {
+    pub version: String,
+    /// Newer than the running program.
+    pub newer: bool,
+}
+
+/// The id of the editor package. Switching or removing it waits until the editor is closed.
+pub const EDITOR_ID: &str = "taco-editor";
+
+/// File name of the command line program in the installer package.
+pub const CLI_NAME: &str = if cfg!(windows) { "taco-installer.exe" } else { "taco-installer" };
+/// File name of the window program in the installer package.
+pub const WINDOW_NAME: &str = if cfg!(windows) { "taco-installer-window.exe" } else { "taco-installer-window" };
 
 /// A package version that is unpacked and checked but not yet switched to.
 struct Staged {
@@ -122,11 +221,39 @@ impl Installer {
     /// Like `open`, with the folders given. For tests, and for callers that know better than the environment.
     pub fn with_layout(layout: Layout, opts: Options) -> Result<Installer> {
         let state = State::load(&layout.state_file())?;
-        Ok(Installer { layout, opts, state, http: Http::new(), reporter: Box::new(|_| {}), lock: None })
+        let http = Http::configured(opts.proxy.as_deref(), opts.cancel.clone())?;
+        Ok(Installer { layout, opts, state, http, reporter: Box::new(|_| {}), lock: None })
     }
 
     pub fn set_reporter(&mut self, reporter: Reporter) {
         self.reporter = reporter;
+    }
+
+    fn check_cancel(&self) -> Result<()> {
+        if self.opts.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+            Err(Error::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The programs of the installed editor that run now.
+    pub fn running_editor(&self) -> Vec<process::Running> {
+        process::running_in(&self.layout.packages_dir().join(EDITOR_ID))
+    }
+
+    /// Fails with `EditorRunning` when `ids` include the editor and it is running: its files are in use, and
+    /// the design waits for the editor to close before the switch.
+    fn ensure_editor_closed<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> Result<()> {
+        if !ids.into_iter().any(|id| id == EDITOR_ID) {
+            return Ok(());
+        }
+        let running = self.running_editor();
+        if running.is_empty() {
+            return Ok(());
+        }
+        let pids: Vec<String> = running.iter().map(|r| r.pid.to_string()).collect();
+        Err(Error::EditorRunning { package: EDITOR_ID.into(), pids: format!("pid {}", pids.join(", ")) })
     }
 
     fn emit(&self, e: Event) {
@@ -183,7 +310,11 @@ impl Installer {
     /// remembers its time so that an older feed is refused later.
     pub fn fetch_feed(&mut self) -> Result<Feed> {
         let channel = self.channel();
-        let url = self.opts.feed_url.clone().unwrap_or_else(|| default_feed_url(&channel));
+        // A mirror can serve both channels from one pattern: `{channel}` is replaced by the channel in use.
+        let url = match &self.opts.feed_url {
+            Some(u) => u.replace("{channel}", &channel),
+            None => default_feed_url(&channel),
+        };
         let bytes = self.http.get_bytes(&url, 16 * 1024 * 1024)?;
         let sig = self.http.get_bytes(&format!("{url}.sig"), 4096)?;
         let keys = trusted_keys(self.opts.feed_key.as_deref(), &self.state.next_keys)?;
@@ -225,8 +356,49 @@ impl Installer {
                 previous: i.previous.as_ref().map(|p| p.version.clone()),
                 explicit: i.explicit,
                 title: i.current.title.clone(),
+                notes: i.current.notes.clone(),
             })
             .collect()
+    }
+
+    /// Bytes the files of an installed package version take on the disk.
+    pub fn installed_size(&self, id: &str) -> u64 {
+        match self.state.packages.get(id) {
+            Some(i) => dir_size(&self.layout.package_dir(id, &i.current.version)),
+            None => 0,
+        }
+    }
+
+    /// What installing `workloads` and `packages` would download and put on the disk, without doing it.
+    pub fn plan(&self, feed: &Feed, workloads: &[String], packages: &[String]) -> Result<Plan> {
+        let roots = resolve::roots(feed, workloads, packages)?;
+        let order = resolve::resolve(feed, &roots)?;
+        let mut plan = Plan::default();
+        for p in order.into_iter().filter(|p| self.needs_stage(p)) {
+            let target = p
+                .targets
+                .get(host_triple())
+                .ok_or_else(|| Error::NoTarget { id: p.id.clone(), triple: host_triple().into() })?;
+            // Archives of source and binaries compress to about a third.
+            let disk = if target.unpacked > 0 {
+                target.unpacked
+            } else {
+                plan.disk_estimated = true;
+                target.size.saturating_mul(3)
+            };
+            plan.download += target.size;
+            plan.disk += disk;
+            plan.items.push(PlanItem {
+                id: p.id.clone(),
+                title: if p.title.is_empty() { p.id.clone() } else { p.title.clone() },
+                version: p.version.clone(),
+                from: self.state.packages.get(&p.id).map(|i| i.current.version.clone()),
+                download: target.size,
+                disk,
+                dependency: !roots.contains(&p.id),
+            });
+        }
+        Ok(plan)
     }
 
     // ---- install and update ----
@@ -289,6 +461,8 @@ impl Installer {
         workloads: BTreeMap<String, Vec<String>>,
     ) -> Result<Vec<Change>> {
         self.lock()?;
+        // Before anything is downloaded: the editor that is running has to be closed first.
+        self.ensure_editor_closed(stage.iter().map(|p| p.id.as_str()))?;
         let mut staged: Vec<Staged> = Vec::new();
         for p in stage {
             match self.stage(p) {
@@ -298,6 +472,11 @@ impl Installer {
                     return Err(e);
                 }
             }
+        }
+        // It may have been started while the download ran.
+        if let Err(e) = self.ensure_editor_closed(staged.iter().map(|s| s.id.as_str())) {
+            self.discard(&staged);
+            return Err(e);
         }
         if let Some(c) = &self.opts.channel
             && self.state.channel.as_deref() != Some(c.as_str())
@@ -309,6 +488,7 @@ impl Installer {
 
     /// Downloads (or takes from the cache), checks and unpacks one package version into its own folder.
     fn stage(&mut self, p: &Package) -> Result<Staged> {
+        self.check_cancel()?;
         let target = p
             .targets
             .get(host_triple())
@@ -326,7 +506,9 @@ impl Installer {
             files,
             entries: entries.clone(),
             applied: Vec::new(),
+            notes: p.notes.clone(),
         };
+        self.emit(Event::Begin { id: p.id.clone(), version: p.version.clone(), size: target.size });
 
         // The rollback version of this package, when the feed offers it again: reuse it if it is intact.
         if let Some(prev) = self.state.packages.get(&p.id).and_then(|i| i.previous.as_ref())
@@ -340,6 +522,7 @@ impl Installer {
 
         let format = Format::detect(target.archive.as_deref(), &target.url)?;
         let archive_path = self.fetch_archive(&p.id, &target.url, &target.sha256, target.size)?;
+        self.emit(Event::Unpacking { id: p.id.clone() });
         let staging = dir.with_extension("staging");
         remove_dir_if_exists(&staging)?;
         remove_dir_if_exists(&dir)?;
@@ -485,20 +668,145 @@ impl Installer {
     fn refresh_product(&self) {
         let warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
         let ctx = self.ctx_with(&warn);
-        let result = if self.state.packages.is_empty() {
+        let result = if self.state.packages.is_empty() && self.state.installer.is_none() {
             entries::clear_product(&ctx)
         } else {
             let version = self
                 .state
                 .packages
-                .get("taco-editor")
+                .get(EDITOR_ID)
                 .or_else(|| self.state.packages.values().next())
+                .or(self.state.installer.as_ref())
                 .map(|i| i.current.version.clone())
                 .unwrap_or_default();
-            entries::set_product(&ctx, &version, self.opts.installer_exe.as_deref())
+            entries::set_product(&ctx, &version, self.product_installer_exe().as_deref())
         };
         if let Err(e) = result {
             self.note(format!("the uninstall entry could not be written: {e}"));
+        }
+    }
+
+    /// The program the uninstall entry starts: the installed installer package when there is one, else the
+    /// program that is running now.
+    fn product_installer_exe(&self) -> Option<PathBuf> {
+        if let Some(i) = &self.state.installer {
+            let exe = self.layout.installer_version_dir(&i.current.version).join(CLI_NAME);
+            if exe.is_file() {
+                return Some(exe);
+            }
+        }
+        self.opts.installer_exe.clone()
+    }
+
+    // ---- the installer itself ----
+
+    /// The version of the installer package that is installed, if any.
+    pub fn installer_version(&self) -> Option<String> {
+        self.state.installer.as_ref().map(|i| i.current.version.clone())
+    }
+
+    /// What the feed offers for the installer on this platform, compared with the version that runs. `None` when the
+    /// feed has no `installer` block or no build for this platform.
+    pub fn installer_offer(&self, feed: &Feed, running: &str) -> Option<InstallerOffer> {
+        let info = feed.installer.as_ref()?;
+        info.packages.get(host_triple())?;
+        let newer = match (semver::Version::parse(&info.version), semver::Version::parse(running)) {
+            (Ok(offered), Ok(have)) => offered > have,
+            _ => info.version != running,
+        };
+        Some(InstallerOffer { version: info.version.clone(), newer })
+    }
+
+    /// Installs the installer package of the feed into `installer/<version>`, makes its entries (the Start menu
+    /// shortcut of the window, the `taco-installer` command) and records it. The version that runs is not touched:
+    /// the new one lives next to it. `Ok(None)` when the feed has no installer package for this platform.
+    pub fn install_installer(&mut self, feed: &Feed) -> Result<Option<InstalledInstaller>> {
+        let Some(info) = &feed.installer else { return Ok(None) };
+        let Some(target) = info.packages.get(host_triple()) else { return Ok(None) };
+        semver::Version::parse(&info.version)
+            .map_err(|e| Error::Feed(format!("the installer has version {:?}: {e}", info.version)))?;
+        self.lock()?;
+        self.check_cancel()?;
+        let version = info.version.clone();
+        let dir = self.layout.installer_version_dir(&version);
+        let result = |changed: bool| InstalledInstaller {
+            version: version.clone(),
+            dir: dir.clone(),
+            cli: dir.join(CLI_NAME),
+            window: dir.join(WINDOW_NAME),
+            changed,
+        };
+        if let Some(cur) = &self.state.installer
+            && cur.current.version == version
+            && dir.is_dir()
+            && archive::hash_tree(&dir).ok().as_ref() == Some(&cur.current.files)
+        {
+            return Ok(Some(result(false)));
+        }
+        let format = Format::detect(target.archive.as_deref(), &target.url)?;
+        self.emit(Event::Begin { id: "taco-installer".into(), version: version.clone(), size: target.size });
+        let archive_path = self.fetch_archive("taco-installer", &target.url, &target.sha256, target.size)?;
+        self.emit(Event::Unpacking { id: "taco-installer".into() });
+        let staging = dir.with_extension("staging");
+        remove_dir_if_exists(&staging)?;
+        remove_dir_if_exists(&dir)?;
+        archive::extract(&archive_path, format, &staging).inspect_err(|_| {
+            let _ = fs::remove_dir_all(&staging);
+        })?;
+        let files = archive::hash_tree(&staging)?;
+        fs::rename(&staging, &dir).ctx(|| format!("move {} to {}", staging.display(), dir.display()))?;
+        if !self.opts.keep_downloads {
+            let _ = fs::remove_file(&archive_path);
+        }
+        let entries = target.entries.clone().unwrap_or_else(|| entries::default_entries("taco-installer"));
+        let mut record = Version {
+            version: version.clone(),
+            title: "Taco Installer".into(),
+            depends: Vec::new(),
+            url: target.url.clone(),
+            sha256: target.sha256.to_ascii_lowercase(),
+            size: target.size,
+            archive: target.archive.clone(),
+            files,
+            entries,
+            applied: Vec::new(),
+            notes: None,
+        };
+        let warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
+        match entries::apply(&self.ctx_with(&warn), &dir, &record.entries) {
+            Ok(applied) => record.applied = applied,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+        }
+        let old = self.state.installer.take();
+        self.state.installer = Some(Installed { current: record.clone(), previous: None, explicit: true });
+        if let Err(e) = self.save() {
+            self.state.installer = old;
+            let _ = fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+        if let Some(old) = &old {
+            let warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
+            let stale: Vec<Applied> =
+                old.current.applied.iter().filter(|a| !record.applied.contains(a)).cloned().collect();
+            let _ = entries::remove(&self.ctx_with(&warn), &stale);
+        }
+        self.clean_old_installers(&version);
+        self.refresh_product();
+        self.emit(Event::Installed { id: "taco-installer".into(), version: version.clone() });
+        Ok(Some(result(true)))
+    }
+
+    /// Removes the folders of other installer versions. The one that runs cannot be removed on Windows; it goes
+    /// with a later call.
+    fn clean_old_installers(&self, keep: &str) {
+        let Ok(entries) = fs::read_dir(self.layout.installer_packages_dir()) else { return };
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy() != keep {
+                let _ = fs::remove_dir_all(e.path());
+            }
         }
     }
 
@@ -547,6 +855,7 @@ impl Installer {
     }
 
     fn remove_packages(&mut self, remove: &BTreeSet<String>) -> Result<Vec<Change>> {
+        self.ensure_editor_closed(remove.iter().map(String::as_str))?;
         let warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
         let mut changes = Vec::new();
         let mut gone: Vec<(String, Installed)> = Vec::new();
@@ -586,6 +895,7 @@ impl Installer {
         self.lock()?;
         let inst = self.state.packages.get(id).cloned().ok_or_else(|| Error::NotInstalled(id.to_string()))?;
         let prev = inst.previous.clone().ok_or_else(|| Error::NoPrevious(id.to_string()))?;
+        self.ensure_editor_closed([id])?;
         let dir = self.layout.package_dir(id, &prev.version);
         if archive::hash_tree(&dir).ok().as_ref() != Some(&prev.files) {
             return Err(Error::Other(format!("the files of {id} {} are damaged; run repair first", prev.version)));
@@ -623,6 +933,7 @@ impl Installer {
     /// time, downloads again what differs, and makes the system entries again.
     pub fn repair(&mut self) -> Result<RepairReport> {
         self.lock()?;
+        self.ensure_editor_closed(self.state.packages.keys().map(String::as_str))?;
         let mut report = RepairReport::default();
         let ids: Vec<String> = self.state.packages.keys().cloned().collect();
         for id in ids {
@@ -630,6 +941,7 @@ impl Installer {
             let mut versions = vec![inst.current.clone()];
             versions.extend(inst.previous.clone());
             for v in versions {
+                self.check_cancel()?;
                 report.checked += 1;
                 match self.repair_version(&id, &v) {
                     Ok(0) => {}
@@ -709,9 +1021,23 @@ impl Installer {
     pub fn uninstall(&mut self, remove_settings: bool) -> Result<Vec<Change>> {
         self.lock()?;
         let all: BTreeSet<String> = self.state.packages.keys().cloned().collect();
-        let changes = self.remove_packages(&all)?;
+        self.ensure_editor_closed(all.iter().map(String::as_str))?;
+        // The installer's own package goes with the rest; taking it out first lets the product entry be cleared.
+        let own = self.state.installer.take();
+        let changes = match self.remove_packages(&all) {
+            Ok(c) => c,
+            Err(e) => {
+                self.state.installer = own;
+                return Err(e);
+            }
+        };
+        if let Some(own) = &own {
+            let warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
+            let _ = entries::remove(&self.ctx_with(&warn), &own.current.applied);
+            self.save()?;
+        }
         let root = self.layout.root.clone();
-        for sub in ["packages", "cache", "bin"] {
+        for sub in ["packages", "cache", "bin", "installer"] {
             if let Err(e) = remove_dir_if_exists(&root.join(sub)) {
                 self.note(format!("could not remove {}: {e}", root.join(sub).display()));
             }
@@ -720,6 +1046,10 @@ impl Installer {
         self.lock = None;
         let _ = fs::remove_file(self.layout.lock_file());
         let _ = fs::remove_dir(&root);
+        #[cfg(windows)]
+        if root.exists() {
+            schedule_removal(&root);
+        }
         if remove_settings {
             let dir = &self.layout.config_dir;
             remove_dir_if_exists(dir)
@@ -748,6 +1078,37 @@ impl Installer {
                 .collect(),
         }
     }
+}
+
+/// The folder of the installer's own running program cannot be deleted on Windows while it runs: a detached
+/// command removes the root a few seconds later.
+#[cfg(windows)]
+fn schedule_removal(root: &Path) {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let script = format!("ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"", root.display());
+    let _ = Command::new("cmd")
+        .args(["/C", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .spawn();
+}
+
+/// The bytes of all files under `dir`.
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => dir_size(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
 }
 
 fn remove_dir_if_exists(dir: &Path) -> Result<()> {

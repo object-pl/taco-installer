@@ -22,6 +22,9 @@ taco-installer-engine = { path = "../engine" }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 
+[target.'cfg(windows)'.dev-dependencies]
+winreg = "0.55"
+
 [dev-dependencies]
 taco-installer-engine = { path = "../engine", features = ["testkit"] }
 # The Gherkin runner (MIT OR Apache-2.0), as in taco-editor: default features off, steps registered with the plain API.

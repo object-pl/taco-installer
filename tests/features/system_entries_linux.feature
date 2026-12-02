@@ -17,6 +17,12 @@ Feature: System entries on Linux
     And the editor entries point to version "1.0.0"
     And the node entries point to version "1.0.0"
 
+  Scenario: The node service runs on the group of this device and waits until there is one
+    Then the unit file says "run --group-dir"
+    And the unit file says "/node"
+    And the unit file says "ConditionPathExists="
+    And the unit file says "/node/group.state"
+
   Scenario: An update repoints them and a rollback points them back
     Given the feed is replaced by one at version "2.0.0"
     When I run "update --all"

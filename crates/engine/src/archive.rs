@@ -54,6 +54,12 @@ fn safe_relative(name: &str) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// Whether a folder entry names the destination itself (`./`, `.`), which `tar -C dir .` writes first. Nothing
+/// is made for it.
+fn is_root_entry(name: &str) -> bool {
+    Path::new(name).components().all(|c| matches!(c, Component::CurDir))
+}
+
 pub fn extract(archive: &Path, format: Format, dest: &Path) -> Result<()> {
     fs::create_dir_all(dest).ctx(|| format!("create {}", dest.display()))?;
     match format {
@@ -101,6 +107,9 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
         if entry.is_symlink() {
             return Err(Error::UnsafeArchive(format!("{name} (a link)")));
         }
+        if entry.is_dir() && is_root_entry(&name) {
+            continue;
+        }
         let rel = safe_relative(&name)?;
         if entry.is_dir() {
             fs::create_dir_all(dest.join(&rel)).ctx(|| format!("create {name}"))?;
@@ -122,6 +131,9 @@ fn extract_tar_zst(archive: &Path, dest: &Path) -> Result<()> {
         let mut entry = entry.map_err(|e| Error::Archive(e.to_string()))?;
         let name = entry.path().map_err(|e| Error::Archive(e.to_string()))?.to_string_lossy().into_owned();
         let kind = entry.header().entry_type();
+        if kind.is_dir() && is_root_entry(&name) {
+            continue;
+        }
         if kind.is_dir() {
             let rel = safe_relative(&name)?;
             fs::create_dir_all(dest.join(&rel)).ctx(|| format!("create {name}"))?;
@@ -187,6 +199,29 @@ mod tests {
 
     fn files() -> Vec<(&'static str, Vec<u8>, bool)> {
         vec![("taco", b"binary".to_vec(), true), ("share/readme.txt", b"hello".to_vec(), false)]
+    }
+
+    #[test]
+    fn a_tar_made_with_tar_c_dir_dot_has_a_root_entry_that_is_skipped() {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut dir = tar::Header::new_gnu();
+        dir.set_entry_type(tar::EntryType::Directory);
+        dir.set_mode(0o755);
+        dir.set_size(0);
+        tar.append_data(&mut dir, "./", &b""[..]).unwrap();
+        let mut file = tar::Header::new_gnu();
+        file.set_entry_type(tar::EntryType::Regular);
+        file.set_mode(0o755);
+        file.set_size(6);
+        tar.append_data(&mut file, "./taco", &b"binary"[..]).unwrap();
+        let raw = tar.into_inner().unwrap();
+        let bytes = ruzstd::encoding::compress_to_vec(&raw[..], ruzstd::encoding::CompressionLevel::Fastest);
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("a.tar.zst");
+        fs::write(&archive, bytes).unwrap();
+        let out = dir.path().join("out");
+        extract(&archive, Format::TarZst, &out).unwrap();
+        assert_eq!(fs::read(out.join("taco")).unwrap(), b"binary");
     }
 
     #[test]

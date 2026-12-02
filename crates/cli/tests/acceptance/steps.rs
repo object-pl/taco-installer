@@ -8,9 +8,9 @@
 use cucumber::step::{Collection, Context};
 use futures::future::LocalBoxFuture;
 use regex::Regex;
-use taco_installer_engine::testkit::{PackageSpec, TestKey};
+use taco_installer_engine::testkit::{InstallerSpec, PackageSpec, TestKey};
 
-use crate::world::{InstallerWorld, read};
+use crate::world::{InstallerWorld, long_program, read};
 
 type Run = for<'a> fn(&'a mut InstallerWorld, Context) -> LocalBoxFuture<'a, ()>;
 
@@ -124,7 +124,95 @@ step!(delete_editor_shortcut, |w, _a| {
     std::fs::remove_file(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 });
 
+step!(editor_running, |w, a| {
+    w.start_editor(&a[0]);
+});
+
+step!(editor_closed, |w, _a| {
+    w.stop_children();
+});
+
+// A feed with a node that keeps running: its autostart entry has a name of its own, so the test never touches
+// the real `taco-node` of the machine.
+step!(feed_with_running_node, |w, a| {
+    let entry = format!(
+        "taco-installer-test-{}-{}",
+        std::process::id(),
+        w.tmp.path().file_name().unwrap().to_string_lossy().replace('.', "")
+    );
+    let (bytes, args) = long_program();
+    let file: &'static str = if cfg!(windows) { "taco-installer-test-node.exe" } else { "taco-installer-test-node" };
+    // On Windows the entry name is the Run value and the image name is what is stopped, so it names the program too.
+    let entry = if cfg!(windows) { "taco-installer-test-node".to_string() } else { entry };
+    let mut p = PackageSpec::new("taco-node", &a[0]);
+    p.files.push((file, bytes, true));
+    p.entries = Some(serde_json::json!([{
+        "kind": "autostart", "name": entry, "exe": file, "title": "Taco node (test)", "args": args,
+    }]));
+    w.node_entry = Some(entry);
+    w.channel = "stable".into();
+    w.spec = None;
+    w.publish_editor("1.0.0", 0);
+    w.republish(None, |s| {
+        s.packages.retain(|x| x.id != "taco-node");
+        s.packages.push(p);
+    });
+    w.activate = true;
+    // The user's systemd reads units from the real home; the unit name above is unique to this scenario.
+    w.real_home = !cfg!(windows);
+});
+
+step!(feed_replaced_running_node, |w, a| {
+    let entry = w.node_entry.clone().expect("a running-node feed was published first");
+    let (bytes, args) = long_program();
+    let file: &'static str = if cfg!(windows) { "taco-installer-test-node.exe" } else { "taco-installer-test-node" };
+    let mut p = PackageSpec::new("taco-node", &a[0]);
+    p.files.push((file, bytes, true));
+    p.entries = Some(serde_json::json!([{
+        "kind": "autostart", "name": entry, "exe": file, "title": "Taco node (test)", "args": args,
+    }]));
+    let day = w.next_day();
+    let published = w.published(day);
+    w.republish(None, |s| {
+        s.published = published;
+        s.packages.retain(|x| x.id != "taco-node");
+        s.packages.push(p);
+    });
+});
+
+/// The program files the installer package would hold: the real command line program, and a window program that
+/// is only a file (on Linux a script that records how it was started).
+fn installer_files() -> Vec<(&'static str, Vec<u8>, bool)> {
+    let cli = std::fs::read(InstallerWorld::installer_exe()).expect("the installer program can be read");
+    let window: Vec<u8> = if cfg!(windows) {
+        b"MZ fake window".to_vec()
+    } else {
+        b"#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$TACO_TEST_MARKER\"\n".to_vec()
+    };
+    let (cli_name, window_name) = if cfg!(windows) {
+        ("taco-installer.exe", "taco-installer-window.exe")
+    } else {
+        ("taco-installer", "taco-installer-window")
+    };
+    vec![(cli_name, cli, true), (window_name, window, true)]
+}
+
+step!(feed_with_installer, |w, a| {
+    let spec = InstallerSpec::new(&a[0], installer_files());
+    w.republish(None, |s| s.installer = Some(spec));
+});
+
+step!(marker_set, |w, _a| {
+    let marker = w.tmp.path().join("window-started.txt");
+    w.env.push(("TACO_TEST_MARKER".into(), marker.to_string_lossy().into_owned()));
+});
+
 // ---- When ----
+
+step!(run_setup, |w, a| {
+    let args: Vec<String> = a[0].split_whitespace().map(str::to_string).collect();
+    w.run_exe(InstallerWorld::setup_exe(), &args);
+});
 
 step!(run_command, |w, a| {
     let args: Vec<String> = a[0].split_whitespace().map(str::to_string).collect();
@@ -156,6 +244,170 @@ step!(output_lacks, |w, a| {
 step!(error_contains, |w, a| {
     let l = last(w);
     assert!(l.stderr.contains(&a[0]), "stderr lacks {:?}:\n{}\nstdout:\n{}", &a[0], l.stderr, l.stdout);
+});
+
+step!(node_runs, |w, a| {
+    use taco_installer_engine::process::running_in;
+    // The program may need a moment: the unit or the detached start returns before the process is listed.
+    let dir = w.root().join("packages").join("taco-node");
+    let mut found = Vec::new();
+    for _ in 0..50 {
+        found = running_in(&dir);
+        if !found.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(!found.is_empty(), "no program runs from {}", dir.display());
+    if let Some(v) = a.0.first() {
+        let want = format!("taco-node{}{v}", std::path::MAIN_SEPARATOR);
+        assert!(
+            found.iter().all(|r| r.exe.to_string_lossy().contains(&want)),
+            "running: {found:?}, wanted version {v}"
+        );
+    }
+});
+
+step!(node_stopped, |w, _a| {
+    use taco_installer_engine::process::running_in;
+    let dir = w.root().join("packages").join("taco-node");
+    let mut found = running_in(&dir);
+    for _ in 0..50 {
+        if found.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        found = running_in(&dir);
+    }
+    assert!(found.is_empty(), "still running: {found:?}");
+});
+
+#[cfg(not(windows))]
+fn unit_state(w: &InstallerWorld) -> String {
+    let name = w.node_entry.clone().expect("a running-node feed was published first");
+    let out = std::process::Command::new("systemctl")
+        .args(["--user", "is-active", &format!("{name}.service")])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+step!(unit_is, |w, a| {
+    #[cfg(not(windows))]
+    {
+        let mut state = unit_state(w);
+        for _ in 0..50 {
+            if state == a[0] {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            state = unit_state(w);
+        }
+        assert_eq!(state, a[0], "systemctl --user is-active");
+    }
+    #[cfg(windows)]
+    {
+        let _ = (&w, &a);
+        panic!("systemd units are Linux; tag the scenario @linux");
+    }
+});
+
+step!(unit_file_is, |w, a| {
+    #[cfg(not(windows))]
+    {
+        let name = w.node_entry.clone().expect("a running-node feed was published first");
+        let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".config/systemd/user")
+            .join(format!("{name}.service"));
+        assert_eq!(path.is_file(), &a[0] == "exists", "{}", path.display());
+    }
+    #[cfg(windows)]
+    {
+        let _ = (&w, &a);
+        panic!("systemd units are Linux; tag the scenario @linux");
+    }
+});
+
+step!(installer_pkg_at, |w, a| {
+    let state = w.state();
+    assert_eq!(state["installer"]["current"]["version"].as_str(), Some(&a[0]), "state.json: {state}");
+    let name = if cfg!(windows) { "taco-installer.exe" } else { "taco-installer" };
+    let exe = w.root().join("installer").join(&a[0]).join(name);
+    assert!(exe.is_file(), "{} is missing", exe.display());
+});
+
+step!(installer_pkg_absent, |w, _a| {
+    assert!(w.state()["installer"].is_null(), "state.json: {}", w.state());
+});
+
+step!(installer_entries, |w, a| {
+    let want = &a[0] == "exist";
+    #[cfg(windows)]
+    {
+        let path = w.shortcut_dir().join("Taco Installer.lnk");
+        assert_eq!(path.is_file(), want, "{}", path.display());
+    }
+    #[cfg(not(windows))]
+    {
+        let link = w.bin_dir().join("taco-installer");
+        assert_eq!(std::fs::symlink_metadata(&link).is_ok(), want, "{}", link.display());
+        let desktop = w.shortcut_dir().join("taco-installer.desktop");
+        assert_eq!(desktop.is_file(), want, "{}", desktop.display());
+    }
+});
+
+step!(window_started, |w, a| {
+    let marker = w.tmp.path().join("window-started.txt");
+    let mut text = String::new();
+    for _ in 0..50 {
+        text = read(&marker);
+        if !text.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(text.contains(&a[0]), "the window program was started with {text:?}, wanted {:?}", &a[0]);
+});
+
+step!(window_not_started, |w, _a| {
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(read(&w.tmp.path().join("window-started.txt")).is_empty());
+});
+
+#[cfg(windows)]
+fn user_path() -> String {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey("Environment")
+        .and_then(|k| k.get_value::<String, _>("Path"))
+        .unwrap_or_default()
+}
+
+step!(path_has_launchers, |w, a| {
+    let want = &a[0] == "contains";
+    #[cfg(windows)]
+    {
+        let bin = w.root().join("bin").to_string_lossy().to_lowercase();
+        let has = user_path().split(';').any(|p| p.trim_end_matches('\\').to_lowercase() == bin);
+        assert_eq!(has, want, "the user's Path is {}", user_path());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (&w, want);
+        panic!("the Path entry is Windows; tag the scenario @windows");
+    }
+});
+
+step!(shim_exists, |w, a| {
+    let path = w.root().join("bin").join(format!("{}.cmd", &a[0]));
+    assert_eq!(path.is_file(), &a[1] == "exists", "{}", path.display());
+});
+
+step!(shim_runs, |w, a| {
+    let path = w.root().join("bin").join(format!("{}.cmd", &a[0]));
+    let text = read(&path);
+    assert!(text.contains(&a[1]), "{} says:\n{text}", path.display());
 });
 
 // ---- Then: packages ----
@@ -349,12 +601,20 @@ pub fn collection() -> Collection<InstallerWorld> {
         (r#"^settings exist in the configuration folder$"#.into(), settings_exist),
         (format!(r#"^the file {Q} of {Q} {Q} is changed$"#), tamper_file),
         (format!(r#"^the file {Q} of {Q} {Q} is deleted$"#), delete_file),
+        (format!(r#"^the editor of version {Q} is running$"#), editor_running),
+        (r#"^the editor is closed$"#.into(), editor_closed),
+        (format!(r#"^a signed stable feed with a node that keeps running at version {Q}$"#), feed_with_running_node),
+        (format!(r#"^the feed is replaced by one with the node at version {Q}$"#), feed_replaced_running_node),
+        (format!(r#"^the feed offers the installer at version {Q}$"#), feed_with_installer),
+        (r#"^the window program records how it is started$"#.into(), marker_set),
         (r#"^the editor shortcut is deleted$"#.into(), delete_editor_shortcut),
         (r#"^a clean machine$"#.into(), clean_machine),
     ];
     for (pattern, run) in actions {
         c = c.given(None, re(&pattern), run).when(None, re(&pattern), run);
     }
+    let setup_pattern = re(&format!(r#"^I run the bootstrapper with {Q}$"#));
+    c = c.given(None, setup_pattern.clone(), run_setup as Run).when(None, setup_pattern, run_setup as Run);
     let run_pattern = re(&format!(r#"^I run {Q}$"#));
     c = c.given(None, run_pattern.clone(), run_command as Run).when(None, run_pattern, run_command as Run);
     let thens: Vec<(String, Run)> = vec![
@@ -379,6 +639,19 @@ pub fn collection() -> Collection<InstallerWorld> {
         (format!(r#"^the unit file says {Q}$"#), unit_file_says),
         (r#"^the settings file (still exists|is gone)$"#.into(), settings_file),
         (r#"^the install folder holds no packages and no state$"#.into(), root_is_gone),
+        (r#"^the node runs from the installed version$"#.into(), node_runs),
+        (format!(r#"^the node runs from version {Q}$"#), node_runs),
+        (r#"^the node does not run$"#.into(), node_stopped),
+        (r#"^the node unit is (active|inactive)$"#.into(), unit_is),
+        (r#"^the node unit file (exists|does not exist)$"#.into(), unit_file_is),
+        (format!(r#"^the installer package is installed at version {Q}$"#), installer_pkg_at),
+        (r#"^the installer package is not installed$"#.into(), installer_pkg_absent),
+        (r#"^the installer entries (exist|do not exist)$"#.into(), installer_entries),
+        (format!(r#"^the window program was started with {Q}$"#), window_started),
+        (r#"^the window program was not started$"#.into(), window_not_started),
+        (r#"^the user's Path (contains|does not contain) the launcher folder$"#.into(), path_has_launchers),
+        (format!(r#"^the command shim {Q} (exists|does not exist)$"#), shim_exists),
+        (format!(r#"^the command shim {Q} calls {Q}$"#), shim_runs),
         (format!(r#"^the file {Q} lists the (workload|package) {Q}$"#), config_lists),
         (format!(r#"^the file {Q} does not list the package {Q}$"#), config_lacks),
     ];

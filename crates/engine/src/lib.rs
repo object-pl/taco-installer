@@ -15,9 +15,12 @@ pub mod entries;
 pub mod error;
 pub mod feed;
 pub mod installer;
+pub mod job;
 pub mod keys;
 pub mod paths;
+pub mod process;
 pub mod resolve;
+pub mod settings;
 pub mod state;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
@@ -25,5 +28,9 @@ pub mod testkit;
 pub use config::InstallConfig;
 pub use error::{Error, Result};
 pub use feed::{Feed, Package, Workload, host_triple};
-pub use installer::{Change, Event, InstalledInfo, Installer, Options, RepairReport, default_feed_url};
+pub use installer::{
+    CLI_NAME, Change, EDITOR_ID, Event, InstalledInfo, InstalledInstaller, Installer, InstallerOffer, Options, Plan,
+    PlanItem, RepairReport, WINDOW_NAME, default_feed_url,
+};
 pub use paths::Layout;
+pub use settings::Settings;
