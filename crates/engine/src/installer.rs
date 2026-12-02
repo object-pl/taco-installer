@@ -1088,14 +1088,20 @@ fn schedule_removal(root: &Path) {
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
-    let script = format!("ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"", root.display());
-    let _ = Command::new("cmd")
-        .args(["/C", &script])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
-        .spawn();
+    // `raw_arg`: the command line goes to cmd as written. With `arg`, Rust escapes the quotes around the path with
+    // backslashes and cmd looks for a folder whose name starts with a backslash and a quote.
+    let script = format!("/C \"ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"\"", root.display());
+    // The child must not inherit the handles this program got from its caller: a file or pipe that a script reads
+    // our output through would stay open until the child ends.
+    let _ = crate::entries::platform::without_inherited_std_handles(|| {
+        Command::new("cmd")
+            .raw_arg(&script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .spawn()
+    });
 }
 
 /// The bytes of all files under `dir`.

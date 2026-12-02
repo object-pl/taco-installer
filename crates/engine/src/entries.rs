@@ -284,7 +284,7 @@ mod platform {
 }
 
 #[cfg(windows)]
-mod platform {
+pub(crate) mod platform {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
 
@@ -507,7 +507,7 @@ mod platform {
     /// Runs `f` with the standard handles of this program not inheritable. `CreateProcess` as Rust calls it lets a
     /// child inherit every inheritable handle, whatever stdio it was given, so a program started with its stdio on
     /// NUL still holds the pipes this program writes to.
-    fn without_inherited_std_handles<R>(f: impl FnOnce() -> R) -> R {
+    pub fn without_inherited_std_handles<R>(f: impl FnOnce() -> R) -> R {
         use windows_sys::Win32::Foundation::{
             GetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
         };

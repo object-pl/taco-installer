@@ -16,7 +16,7 @@ use crate::feed::Entry;
 pub struct State {
     #[serde(default = "one")]
     pub format: u32,
-    /// The channel the installer follows. `None` means stable.
+    /// The channel the installer follows. `None` means `DEFAULT_CHANNEL`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
     /// The `published` time of the newest feed seen, per channel (the anti-rollback record).
@@ -111,7 +111,7 @@ impl State {
     }
 
     pub fn channel_or_default(&self) -> &str {
-        self.channel.as_deref().unwrap_or("stable")
+        self.channel.as_deref().unwrap_or(crate::DEFAULT_CHANNEL)
     }
 }
 

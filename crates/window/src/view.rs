@@ -971,7 +971,7 @@ fn settings(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
         .channel
         .clone()
         .or_else(|| vm.snapshot.as_ref().map(|s| s.channel.clone()))
-        .unwrap_or_else(|| "stable".into());
+        .unwrap_or_else(|| taco_installer_engine::DEFAULT_CHANNEL.into());
     let mk = |name: &'static str, label: &'static str, cx: &Cx| {
         let app = *app;
         choice(cx, Id::new("channel").with(name), label, channel == name, move |cx| {

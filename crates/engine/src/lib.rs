@@ -25,6 +25,14 @@ pub mod state;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 
+/// The channel used when no option, no saved setting and no earlier install names one: `stable`, or the value of
+/// `TACO_DEFAULT_CHANNEL` when the program was built with it set. The release workflow builds the programs of the
+/// rolling preview release with `preview`, so a bootstrapper downloaded from there follows the preview feed.
+pub const DEFAULT_CHANNEL: &str = match option_env!("TACO_DEFAULT_CHANNEL") {
+    Some(channel) => channel,
+    None => "stable",
+};
+
 pub use config::InstallConfig;
 pub use error::{Error, Result};
 pub use feed::{Feed, Package, Workload, host_triple};
