@@ -20,7 +20,7 @@ The programs are in `target/release`. Rust 1.91 or newer. On Linux the window ne
 
 The published name of the Windows bootstrapper is `TacoSetup.exe`: the release workflow copies `taco-setup.exe` under that name.
 
-The release key is not built in yet (see `RELEASE_PUBLIC_KEY_HEX` in `crates/engine/src/keys.rs`). Until it is, every program that reads the feed needs `--feed-key <64 hex digits>`.
+The release public key is compiled in (`RELEASE_PUBLIC_KEY_HEX` in `crates/engine/src/keys.rs`). `--feed-key <64 hex digits>` replaces it, for tests and for a mirror with its own key.
 
 ## The window
 

@@ -2,27 +2,27 @@
 # Runs the tests of the installer on the Windows VM `taco-win11`. Meant for LAPTOP-MZ1 (see
 # scripts/windows-vm/README.md in taco-editor for the VM and its ssh key).
 #
-#   scripts/windows-vm-test.sh [--keep-running] [--screenshots] [--only engine|cli|window] [--e2e <hex key>]
+#   scripts/windows-vm-test.sh [--keep-running] [--screenshots] [--only engine|cli|window] [--e2e]
 #
 # Cross-builds the Windows programs and test executables with cargo xwin, starts the VM when it is off,
 # copies them with the feature files to C:\taco\installer-test, and runs the engine tests, the Gherkin features
 # of the programs and the Gherkin features of the window there. The features write only below a temporary
 # folder, plus the HKCU Run, Uninstall and Path values that they remove again. With --screenshots the window's
-# screenshot feature runs too and the pictures are copied to docs/screenshots. With --e2e <public key in hex> one
-# real run follows against the preview feed on GitHub. Results are printed; the exit code is 0 when all pass.
+# screenshot feature runs too and the pictures are copied to docs/screenshots. With --e2e one real run follows
+# against the preview feed on GitHub, with the release key compiled into the installer. Results are printed; the exit code is 0 when all pass.
 set -uo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 vm="${WINVM_NAME:-taco-win11}"
 port="${WINVM_SSH_PORT:-2223}"
 key="${WINVM_KEY:-$HOME/.ssh/taco-win-vm}"
-keep=0; shots=0; only=""; e2e_key=""
+keep=0; shots=0; only=""; e2e=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --keep-running) keep=1 ;;
         --screenshots) shots=1 ;;
         --only) shift; only="$1" ;;
-        --e2e) shift; e2e_key="$1" ;;
+        --e2e) e2e=1 ;;
     esac
     shift
 done
@@ -98,11 +98,11 @@ if [ "$shots" = 1 ]; then
     mkdir -p "$repo/docs/screenshots"
     vmscp "taco@127.0.0.1:C:/taco/installer-test/shots/*.png" "$repo/docs/screenshots/" || { echo "FAIL: copying the screenshots"; fail=1; }
 fi
-if [ -n "$e2e_key" ]; then
+if [ "$e2e" = 1 ]; then
     # One real run against the preview feed on GitHub, in the interactive session of the VM (a window cannot be
     # made from an ssh session): install the editor workload with activation on, which starts the tray; start
-    # taco.exe once, with TACO_EXIT_AFTER so that it ends by itself; uninstall. Uses this build of the installer and
-    # the given public key of the release.
+    # taco.exe once, with TACO_EXIT_AFTER so that it ends by itself; uninstall. Uses this build of the installer,
+    # which has the release public key compiled in.
     echo "== end to end: the preview feed on GitHub"
     work="$(mktemp -d)"
     cat > "$work/e2e.cmd" <<'EOF'
@@ -111,7 +111,7 @@ set R=C:\taco\e2e-root
 set I=C:\taco\installer-test\taco-installer.exe
 del C:\taco\e2e-result.txt C:\taco\e2e-editor.txt 2>nul
 %I% --root %R% uninstall --all >nul 2>&1
-%I% --root %R% --channel preview --feed-key @KEY@ --quiet install --workload editor > C:\taco\e2e-install.txt 2>&1
+%I% --root %R% --channel preview --quiet install --workload editor > C:\taco\e2e-install.txt 2>&1
 echo install=%errorlevel% > C:\taco\e2e-result.txt
 %I% --root %R% list >> C:\taco\e2e-result.txt 2>&1
 timeout /t 5 /nobreak >nul
@@ -127,7 +127,7 @@ powershell -NoProfile -Command "Get-Process | Where-Object { $_.Path -like 'C:\t
 if exist %R% echo left over: %R% >> C:\taco\e2e-result.txt
 echo done >> C:\taco\e2e-result.txt
 EOF
-    sed -i "s/@KEY@/$e2e_key/; s/\$/\r/" "$work/e2e.cmd"
+    sed -i 's/$/\r/' "$work/e2e.cmd"
     vmscp "$work/e2e.cmd" "taco@127.0.0.1:C:/taco/e2e.cmd" || { echo "FAIL: scp e2e.cmd"; fail=1; }
     rm -rf "$work"
     vmssh 'Remove-Item -Force C:\taco\e2e-result.txt -ErrorAction SilentlyContinue; schtasks /Create /TN taco-e2e /TR "C:\taco\e2e.cmd" /SC ONCE /ST 00:00 /RU taco /IT /F | Out-Null; schtasks /Run /TN taco-e2e | Out-Null' >/dev/null 2>&1
