@@ -4,6 +4,8 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -16,6 +18,8 @@ const MAX_ATTEMPTS: u32 = 6;
 
 pub struct Http {
     agent: ureq::Agent,
+    /// Set by another thread to stop a download at the next chunk. The partial file stays for a later resume.
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Default for Http {
@@ -30,16 +34,32 @@ fn net(url: &str, e: impl std::fmt::Display) -> Error {
 
 impl Http {
     pub fn new() -> Http {
-        let config = ureq::Agent::config_builder()
+        Self::configured(None, None).expect("a client without a proxy always builds")
+    }
+
+    /// A client with an explicit proxy (`http://host:port`; without one the usual `HTTPS_PROXY` and `HTTP_PROXY`
+    /// variables apply) and a flag that cancels downloads.
+    pub fn configured(proxy: Option<&str>, cancel: Option<Arc<AtomicBool>>) -> Result<Http> {
+        let mut builder = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(20)))
             .timeout_recv_response(Some(Duration::from_secs(60)))
-            .timeout_recv_body(Some(Duration::from_secs(120)))
-            .build();
-        Http { agent: config.into() }
+            .timeout_recv_body(Some(Duration::from_secs(120)));
+        if let Some(p) = proxy.map(str::trim).filter(|p| !p.is_empty()) {
+            let proxy = ureq::Proxy::new(p).map_err(|e| Error::Other(format!("invalid proxy {p:?}: {e}")))?;
+            builder = builder.proxy(Some(proxy));
+        }
+        Ok(Http { agent: builder.build().into(), cancel })
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
     }
 
     /// A small document, at most `limit` bytes.
     pub fn get_bytes(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        if self.cancelled() {
+            return Err(Error::Cancelled);
+        }
         let resp = self.agent.get(url).call().map_err(|e| net(url, e))?;
         let mut body = resp.into_body();
         body.with_config().limit(limit).read_to_vec().map_err(|e| net(url, e))
@@ -61,6 +81,9 @@ impl Http {
         let mut last_error: Option<Error> = None;
         let mut attempts = 0;
         loop {
+            if self.cancelled() {
+                return Err(Error::Cancelled);
+            }
             let have = fs::metadata(part).map(|m| m.len()).unwrap_or(0);
             if size > 0 && have > size {
                 let _ = fs::remove_file(part);
@@ -122,6 +145,10 @@ impl Http {
         let mut reader = body.as_reader();
         let mut buf = vec![0u8; 64 * 1024];
         loop {
+            if self.cancelled() {
+                let _ = file.flush();
+                return Err(Error::Cancelled);
+            }
             match reader.read(&mut buf) {
                 Ok(0) => {
                     file.flush().ctx(|| format!("write {}", part.display()))?;

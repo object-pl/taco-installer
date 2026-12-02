@@ -29,6 +29,8 @@ ruzstd = "0.9"
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
 mslnk = "0.1"
+# Process list (is the editor running), PATH change broadcast. MIT OR Apache-2.0.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tempfile = "3"

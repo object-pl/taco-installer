@@ -31,6 +31,8 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# The UI crates of Taco (MIT), pinned by commit in crates/window/Cargo.toml, and the Rustaco crates they build on.
+allow-git = ["https://github.com/object-pl/taco-editor", "https://github.com/object-pl/rustaco"]
 
 [advisories]
 yanked = "deny"

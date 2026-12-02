@@ -1,0 +1,381 @@
+//! The steps of the window scenarios. Given steps prepare the feed and the machine, When steps press, tick and
+//! type through the accessibility tree, Then steps read the tree, `state.json` and the saved settings.
+//!
+//! Inside quotes `\"` is a quote, and `{tmp}` is the temporary folder of the scenario.
+
+use cucumber::step::{Collection, Context};
+use futures::future::LocalBoxFuture;
+use regex::Regex;
+use taco_automation::TreeSnapshot;
+use taco_installer_engine::Installer;
+use taco_installer_engine::testkit::PackageSpec;
+use taco_render::Primitive;
+
+use crate::world::{WindowWorld, screenshot_dir};
+
+type Run = for<'a> fn(&'a mut WindowWorld, Context) -> LocalBoxFuture<'a, ()>;
+
+struct Args(Vec<String>);
+
+impl Args {
+    fn of(ctx: &Context, tmp: &str) -> Args {
+        Args(ctx.matches.iter().skip(1).map(|(_, m)| m.replace("\\\"", "\"").replace("{tmp}", tmp)).collect())
+    }
+}
+
+impl std::ops::Index<usize> for Args {
+    type Output = str;
+    fn index(&self, i: usize) -> &str {
+        &self.0[i]
+    }
+}
+
+macro_rules! step {
+    ($name:ident, |$w:ident, $a:ident| $body:block) => {
+        fn $name<'a>($w: &'a mut WindowWorld, ctx: Context) -> LocalBoxFuture<'a, ()> {
+            Box::pin(async move {
+                let tmp = $w.tmp.path().to_string_lossy().into_owned();
+                let $a = Args::of(&ctx, &tmp);
+                let _ = &$a;
+                $body
+            })
+        }
+    };
+}
+
+const Q: &str = r#""((?:[^"\\]|\\.)*)""#;
+/// How long a step waits for the worker thread before it gives up.
+const WAIT: u64 = 30;
+
+fn re(pattern: &str) -> Regex {
+    Regex::new(pattern).unwrap_or_else(|e| panic!("{pattern}: {e}"))
+}
+
+fn ok(result: Result<(), String>) {
+    if let Err(e) = result {
+        panic!("{e}");
+    }
+}
+
+/// Whether some node of the tree says `text` in its name or value.
+fn sees(tree: &TreeSnapshot, text: &str) -> bool {
+    tree.nodes.iter().any(|n| {
+        n.label.as_deref().is_some_and(|l| l.contains(text))
+            || n.value.as_deref().is_some_and(|v| v.contains(text))
+            || n.description.as_deref().is_some_and(|d| d.contains(text))
+    })
+}
+
+fn has(tree: &TreeSnapshot, role: &str, label: &str) -> bool {
+    tree.find(role, label).is_some()
+}
+
+// ---- Given ----
+
+step!(feed_with_editor, |w, a| {
+    w.channel = a[0].to_string();
+    w.spec = None;
+    let channel = w.channel.clone();
+    w.publish_editor(&channel, &a[1]);
+});
+
+step!(feed_replaced, |w, a| {
+    let channel = w.channel.clone();
+    w.publish_editor(&channel, &a[0]);
+});
+
+step!(feed_also_offers, |w, a| {
+    let mut p = PackageSpec::new(&a[0], &a[1]);
+    if !a[2].is_empty() {
+        p = p.depends(&[&a[2]]);
+    }
+    w.republish(|s| s.packages.push(p));
+});
+
+step!(feed_notes, |w, a| {
+    let (id, url) = (a[0].to_string(), a[1].to_string());
+    w.republish(|s| {
+        let p = s.packages.iter_mut().find(|p| p.id == id).expect("the package is in the feed");
+        p.notes = Some(url);
+    });
+});
+
+step!(feed_other_key, |w, _a| {
+    let other = taco_installer_engine::testkit::TestKey::new(9);
+    w.republish_signed(&other);
+});
+
+step!(feed_preview, |w, a| {
+    w.publish_editor("preview", &a[0]);
+});
+
+step!(feed_big_package, |w, a| {
+    let p = PackageSpec::new(&a[0], "1.0.0").padding(1_500_000);
+    w.republish(|s| s.packages.push(p));
+    w.server.set_slow(25);
+});
+
+step!(feed_wrong_checksum, |w, a| {
+    let id = a[0].to_string();
+    w.republish(|s| {
+        let p = s.packages.iter_mut().find(|p| p.id == id).expect("the package is in the feed");
+        p.wrong_sha256 = true;
+    });
+});
+
+step!(workload_installed, |w, _a| {
+    let mut installer = Installer::open(w.options()).expect("the installer opens");
+    let feed = installer.fetch_feed().expect("the feed");
+    installer.install(&feed, &["editor".to_string()], &[]).expect("the install");
+    drop(installer);
+    if w.window.is_some() {
+        ok(w.click("Button", "Refresh the feed"));
+        ok(w.wait_for("the feed", WAIT, |t| sees(t, "Feed of")));
+    }
+});
+
+step!(editor_running, |w, a| {
+    w.start_editor(&a[0]);
+});
+
+step!(editor_closed, |w, _a| {
+    w.stop_children();
+});
+
+step!(tamper, |w, a| {
+    let path = w.package_dir(&a[1], &a[2]).join(&a[0]);
+    std::fs::write(&path, b"tampered").unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+});
+
+step!(window_open, |w, _a| {
+    w.open_window();
+});
+
+// ---- When ----
+
+step!(press, |w, a| {
+    ok(w.click("Button", &a[0]));
+});
+
+step!(choose, |w, a| {
+    ok(w.click("RadioButton", &a[0]));
+});
+
+step!(select_tab, |w, a| {
+    ok(w.click("Tab", &a[0]));
+});
+
+step!(tick, |w, a| {
+    let want_on = true;
+    set_switch(w, &a[0], want_on);
+});
+
+step!(untick, |w, a| {
+    set_switch(w, &a[0], false);
+});
+
+fn set_switch(w: &mut WindowWorld, label: &str, on: bool) {
+    let tree = w.tree();
+    let node =
+        tree.find("Switch", label).unwrap_or_else(|| panic!("no switch {label:?}. The screen:\n{}", tree.dump()));
+    let is_on = node.toggled.as_deref() == Some("true");
+    if is_on != on {
+        ok(w.click("Switch", label));
+    }
+}
+
+step!(wait_see, |w, a| {
+    let text = a[0].to_string();
+    ok(w.wait_for(&format!("{text:?}"), WAIT, |t| sees(t, &text)));
+});
+
+step!(wait_button, |w, a| {
+    let label = a[0].to_string();
+    ok(w.wait_for(&format!("the button {label:?}"), WAIT, |t| has(t, "Button", &label)));
+});
+
+step!(type_into, |w, a| {
+    ok(w.focus("TextInput", &a[1]));
+    ok(w.key("ctrl-a"));
+    ok(w.type_text(&a[0]));
+});
+
+step!(press_key, |w, a| {
+    ok(w.key(&a[0]));
+});
+
+step!(focus_button, |w, a| {
+    ok(w.focus("Button", &a[0]));
+});
+
+step!(screenshot, |w, a| {
+    if let Some(dir) = screenshot_dir() {
+        ok(w.screenshot(&dir, &a[0]));
+    }
+});
+
+// ---- Then ----
+
+step!(see, |w, a| {
+    let tree = w.tree();
+    assert!(sees(&tree, &a[0]), "the screen does not say {:?}:\n{}", &a[0], tree.dump());
+});
+
+step!(do_not_see, |w, a| {
+    let tree = w.tree();
+    assert!(!sees(&tree, &a[0]), "the screen says {:?}:\n{}", &a[0], tree.dump());
+});
+
+step!(button_shown, |w, a| {
+    let tree = w.tree();
+    let want = &a[1] == "shown";
+    assert_eq!(has(&tree, "Button", &a[0]), want, "button {:?}. The screen:\n{}", &a[0], tree.dump());
+});
+
+step!(switch_is, |w, a| {
+    let tree = w.tree();
+    let node =
+        tree.find("Switch", &a[0]).unwrap_or_else(|| panic!("no switch {:?}. The screen:\n{}", &a[0], tree.dump()));
+    let on = node.toggled.as_deref() == Some("true");
+    assert_eq!(on, &a[1] == "on", "switch {:?}", &a[0]);
+});
+
+step!(tab_selected, |w, a| {
+    let tree = w.tree();
+    let node = tree.find("Tab", &a[0]).unwrap_or_else(|| panic!("no tab {:?}. The screen:\n{}", &a[0], tree.dump()));
+    assert_eq!(node.selected, Some(true), "tab {:?}", &a[0]);
+});
+
+step!(heading, |w, a| {
+    let tree = w.tree();
+    assert!(has(&tree, "Heading", &a[0]), "no heading {:?}. The screen:\n{}", &a[0], tree.dump());
+});
+
+fn installed_version(w: &WindowWorld, id: &str) -> Option<String> {
+    w.state()["packages"][id]["current"]["version"].as_str().map(str::to_string)
+}
+
+step!(installed_at, |w, a| {
+    assert_eq!(installed_version(w, &a[0]).as_deref(), Some(&a[1]), "state.json: {}", w.state());
+});
+
+step!(not_installed, |w, a| {
+    assert_eq!(installed_version(w, &a[0]), None, "state.json: {}", w.state());
+});
+
+step!(installed_under, |w, a| {
+    let state = std::path::Path::new(&a[1].to_string()).join("state.json");
+    let text = std::fs::read_to_string(&state).unwrap_or_else(|e| panic!("{}: {e}", state.display()));
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(json["packages"][&a[0]]["current"]["version"].is_string(), "{text}");
+});
+
+step!(file_is_original, |w, a| {
+    let path = w.package_dir(&a[1], &a[2]).join(&a[0]);
+    assert_ne!(std::fs::read(&path).unwrap_or_default(), b"tampered", "{}", path.display());
+});
+
+step!(audit_clean, |w, _a| {
+    let ui = &w.win().shell.ui;
+    let tree = ui.accessibility();
+    let mut problems = tree.audit();
+    problems.extend(ui.audit_accessibility());
+    if let Err(e) = tree.validate() {
+        problems.push(e);
+    }
+    assert!(problems.is_empty(), "accessibility problems:\n{}\nThe screen:\n{}", problems.join("\n"), tree.dump());
+});
+
+step!(settings_have, |w, a| {
+    let s = w.saved_settings();
+    match &a[0] {
+        "channel" => assert_eq!(s.channel.as_deref(), Some(&a[1]), "{s:?}"),
+        "proxy" => assert_eq!(s.proxy.as_deref(), Some(&a[1]), "{s:?}"),
+        other => panic!("unknown setting {other}"),
+    }
+});
+
+step!(keep_downloads_saved, |w, _a| {
+    assert!(w.saved_settings().keep_downloads);
+});
+
+// Corners and shadows cannot be drawn: the scene has only quads, outlines and glyphs, and `Theme` has no radius
+// or shadow to set. What can differ is the fonts, so every glyph run must come from IBM Plex or Phosphor Thin.
+step!(design_system, |w, _a| {
+    let scene = w.win().shell.ui.scene();
+    let mut families = std::collections::BTreeSet::new();
+    for p in scene.primitives() {
+        match p {
+            Primitive::Quad { .. } | Primitive::Border { .. } => {}
+            Primitive::Image { .. } => panic!("the screen draws a bitmap; the design system draws shapes and glyphs"),
+            Primitive::Glyphs { font, .. } => {
+                let file = swash::FontRef::from_index(font.data.as_ref(), font.index as usize).expect("a font file");
+                let name = file
+                    .localized_strings()
+                    .find_by_id(swash::StringId::Family, None)
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                families.insert(name);
+            }
+        }
+    }
+    let allowed = ["IBM Plex Sans", "IBM Plex Mono", "Phosphor-Thin", "Phosphor"];
+    for f in &families {
+        assert!(allowed.iter().any(|a| f.starts_with(a)), "the screen uses the font {f:?}; families: {families:?}");
+    }
+    assert!(families.iter().any(|f| f.starts_with("IBM Plex Sans")), "no IBM Plex Sans: {families:?}");
+    assert!(families.iter().any(|f| f.starts_with("Phosphor")), "no Phosphor icons: {families:?}");
+});
+
+pub fn collection() -> Collection<WindowWorld> {
+    let mut c = Collection::new();
+    let both: Vec<(String, Run)> = vec![
+        (format!(r#"^a signed (stable|preview) feed with the editor workload at version {Q}$"#), feed_with_editor),
+        (format!(r#"^the feed is replaced by one at version {Q}$"#), feed_replaced),
+        (format!(r#"^the feed also offers {Q} at version {Q}(?: depending on {Q})?$"#), feed_also_offers),
+        (format!(r#"^the feed gives {Q} the release notes {Q}$"#), feed_notes),
+        (r#"^the feed is signed with another key$"#.into(), feed_other_key),
+        (format!(r#"^the preview feed offers the editor workload at version {Q}$"#), feed_preview),
+        (format!(r#"^the feed also offers the big package {Q}, which downloads slowly$"#), feed_big_package),
+        (format!(r#"^the checksum of {Q} in the feed is wrong$"#), feed_wrong_checksum),
+        (r#"^the editor workload is installed$"#.into(), workload_installed),
+        (format!(r#"^the editor of version {Q} is running$"#), editor_running),
+        (r#"^the editor is closed$"#.into(), editor_closed),
+        (format!(r#"^the file {Q} of {Q} {Q} is changed$"#), tamper),
+        (r#"^the window is open$"#.into(), window_open),
+        (format!(r#"^I press {Q}$"#), press),
+        (format!(r#"^I select the tab {Q}$"#), select_tab),
+        (format!(r#"^I choose {Q}$"#), choose),
+        (format!(r#"^I tick {Q}$"#), tick),
+        (format!(r#"^I untick {Q}$"#), untick),
+        (format!(r#"^I wait until I see {Q}$"#), wait_see),
+        (format!(r#"^I wait until the button {Q} is shown$"#), wait_button),
+        (format!(r#"^I type {Q} into {Q}$"#), type_into),
+        (format!(r#"^I press the key {Q}$"#), press_key),
+        (format!(r#"^I focus the button {Q}$"#), focus_button),
+        (format!(r#"^I take the screenshot {Q}$"#), screenshot),
+    ];
+    for (pattern, run) in both {
+        c = c.given(None, re(&pattern), run).when(None, re(&pattern), run);
+    }
+    let thens: Vec<(String, Run)> = vec![
+        (format!(r#"^I see {Q}$"#), see),
+        (format!(r#"^I do not see {Q}$"#), do_not_see),
+        (format!(r#"^the button {Q} is (shown|not shown)$"#), button_shown),
+        (format!(r#"^the switch {Q} is (on|off)$"#), switch_is),
+        (format!(r#"^the tab {Q} is selected$"#), tab_selected),
+        (format!(r#"^the heading {Q} is shown$"#), heading),
+        (format!(r#"^the package {Q} is installed at version {Q}$"#), installed_at),
+        (format!(r#"^the package {Q} is not installed$"#), not_installed),
+        (format!(r#"^the package {Q} is installed under {Q}$"#), installed_under),
+        (format!(r#"^the file {Q} of {Q} {Q} is the original$"#), file_is_original),
+        (r#"^the accessibility audit is clean$"#.into(), audit_clean),
+        (format!(r#"^the saved settings have the (channel|proxy) {Q}$"#), settings_have),
+        (r#"^the saved settings keep the downloads$"#.into(), keep_downloads_saved),
+        (r#"^the screen follows the design system$"#.into(), design_system),
+    ];
+    for (pattern, run) in thens {
+        c = c.then(None, re(&pattern), run);
+    }
+    c
+}

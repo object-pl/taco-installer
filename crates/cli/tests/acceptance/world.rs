@@ -2,7 +2,7 @@
 //! result of the last command.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 
 use cucumber::World;
 use taco_installer_engine::testkit::{FeedServer, FeedSpec, PackageSpec, TestKey};
@@ -22,6 +22,16 @@ pub struct InstallerWorld {
     /// Days after 2026-12-02 of the newest feed published so far.
     pub day: i64,
     pub last: Option<Output>,
+    /// Programs a step started (a running editor); they end with the scenario.
+    pub children: Vec<Child>,
+    /// Let the installer start and stop programs and run `systemctl --user`.
+    pub activate: bool,
+    /// Use the real home of the user for the systemd units, which the user's systemd reads.
+    pub real_home: bool,
+    /// The name of the autostart entry of a long-running test node (a systemd unit or a Run value).
+    pub node_entry: Option<String>,
+    /// Extra environment for the next commands.
+    pub env: Vec<(String, String)>,
 }
 
 impl std::fmt::Debug for InstallerWorld {
@@ -42,6 +52,11 @@ impl World for InstallerWorld {
             spec: None,
             day: 0,
             last: None,
+            children: Vec::new(),
+            activate: false,
+            real_home: false,
+            node_entry: None,
+            env: Vec::new(),
         };
         #[cfg(windows)]
         world.clear_registry();
@@ -51,6 +66,30 @@ impl World for InstallerWorld {
 
 impl Drop for InstallerWorld {
     fn drop(&mut self) {
+        for c in &mut self.children {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if let Some(name) = &self.node_entry {
+            #[cfg(not(windows))]
+            {
+                let _ =
+                    Command::new("systemctl").args(["--user", "disable", "--now", &format!("{name}.service")]).output();
+                if let Some(home) = std::env::var_os("HOME") {
+                    let _ = std::fs::remove_file(
+                        PathBuf::from(home).join(".config/systemd/user").join(format!("{name}.service")),
+                    );
+                }
+                let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).output();
+            }
+            #[cfg(windows)]
+            {
+                let _ = Command::new("taskkill").args(["/F", "/IM", &format!("{name}.exe")]).output();
+                let _ = Command::new("reg")
+                    .args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", name, "/f"])
+                    .output();
+            }
+        }
         #[cfg(windows)]
         self.clear_registry();
     }
@@ -147,10 +186,45 @@ impl InstallerWorld {
         published(day)
     }
 
+    /// The program `taco-installer`. TACO_INSTALLER_EXE lets a test binary built elsewhere (the Windows VM) find
+    /// the program next to it.
+    pub fn installer_exe() -> PathBuf {
+        std::env::var_os("TACO_INSTALLER_EXE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_taco-installer").into())
+    }
+
+    /// The bootstrapper. TACO_SETUP_EXE, else `taco-setup` next to the test binaries, built when it is not there.
+    pub fn setup_exe() -> PathBuf {
+        if let Some(p) = std::env::var_os("TACO_SETUP_EXE") {
+            return p.into();
+        }
+        let name = if cfg!(windows) { "taco-setup.exe" } else { "taco-setup" };
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("target"));
+        let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+        let path = target.join(profile).join(name);
+        if !path.is_file() {
+            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+            let mut build = Command::new(cargo);
+            build.args(["build", "-p", "taco-setup"]);
+            if !cfg!(debug_assertions) {
+                build.arg("--release");
+            }
+            let status = build.status().expect("cargo runs");
+            assert!(status.success(), "cargo build -p taco-setup failed");
+        }
+        path
+    }
+
     /// Runs the installer with the machine's folders and the test feed.
     pub fn run(&mut self, args: &[String]) {
-        // TACO_INSTALLER_EXE lets a test binary built elsewhere (the Windows VM) find the program next to it.
-        let exe = std::env::var_os("TACO_INSTALLER_EXE").unwrap_or_else(|| env!("CARGO_BIN_EXE_taco-installer").into());
+        self.run_exe(Self::installer_exe(), args);
+    }
+
+    /// Runs `exe` (the installer or the bootstrapper) with the machine's folders and the test feed.
+    pub fn run_exe(&mut self, exe: PathBuf, args: &[String]) {
         let mut cmd = Command::new(exe);
         cmd.args(args)
             .arg("--root")
@@ -159,13 +233,18 @@ impl InstallerWorld {
             .arg(self.feed_url())
             .arg("--feed-key")
             .arg(self.key.public_hex())
-            .arg("--no-activate")
             .current_dir(self.work_dir())
             .env("TACO_CONFIG_DIR", self.config_dir());
+        if !self.activate {
+            cmd.arg("--no-activate");
+        }
         if cfg!(windows) {
             cmd.env("LOCALAPPDATA", self.tmp.path().join("local")).env("APPDATA", self.tmp.path().join("roaming"));
-        } else {
+        } else if !self.real_home {
             cmd.env("HOME", self.home()).env_remove("XDG_DATA_HOME").env_remove("XDG_CONFIG_HOME");
+        }
+        for (k, v) in &self.env {
+            cmd.env(k, v);
         }
         let out = cmd.output().expect("the installer starts");
         self.last = Some(Output {
@@ -183,9 +262,72 @@ impl InstallerWorld {
         ] {
             let _ = Command::new("reg").args(args).output();
         }
+        // The folder of this machine's launchers leaves the user's Path, whatever the scenario did.
+        use winreg::RegKey;
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
+        use winreg::types::{FromRegValue, ToRegValue};
+        let ours = self.tmp.path().to_string_lossy().to_lowercase();
+        if let Ok(key) =
+            RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags("Environment", KEY_READ | KEY_SET_VALUE)
+            && let Ok(raw) = key.get_raw_value("Path")
+        {
+            let vtype = raw.vtype.clone();
+            let text = String::from_reg_value(&raw).unwrap_or_default();
+            let kept: Vec<&str> = text.split(';').filter(|p| !p.to_lowercase().starts_with(&ours)).collect();
+            if kept.len() != text.split(';').count() {
+                let mut value = kept.join(";").to_reg_value();
+                value.vtype = vtype;
+                let _ = key.set_raw_value("Path", &value);
+            }
+        }
+    }
+
+    /// Starts a long-running program as the editor of `version`: its file is inside the package folder, so the
+    /// installer sees the editor as running. The scenario ends it.
+    pub fn start_editor(&mut self, version: &str) {
+        let dir = self.package_dir("taco-editor", version);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (bytes, args) = long_program();
+        let exe = dir.join(if cfg!(windows) { "running-editor.exe" } else { "running-editor" });
+        std::fs::write(&exe, bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let child = Command::new(&exe)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("the editor stand-in starts");
+        self.children.push(child);
+        // Linux needs a moment for /proc/<pid>/exe to name the new file; Windows lists the process at once.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+
+    pub fn stop_children(&mut self) {
+        for c in &mut self.children {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        self.children.clear();
     }
 }
 
 pub fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// A program that runs until it is killed, with its arguments: `sleep` on Linux, `ping -t` on Windows.
+pub fn long_program() -> (Vec<u8>, Vec<String>) {
+    if cfg!(windows) {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        (
+            std::fs::read(Path::new(&root).join("System32").join("ping.exe")).expect("ping.exe"),
+            vec!["-t".into(), "127.0.0.1".into()],
+        )
+    } else {
+        let sleep = ["/bin/sleep", "/usr/bin/sleep"].into_iter().find(|p| Path::new(p).exists()).expect("sleep");
+        (std::fs::read(sleep).expect("sleep"), vec!["600".into()])
+    }
 }

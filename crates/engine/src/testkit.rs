@@ -77,6 +77,8 @@ pub struct PackageSpec {
     pub wrong_sha256: bool,
     /// Entries declared in the feed (JSON); `None` leaves them out so that the installer's defaults apply.
     pub entries: Option<Value>,
+    /// The release notes address of the package.
+    pub notes: Option<String>,
 }
 
 impl PackageSpec {
@@ -89,6 +91,7 @@ impl PackageSpec {
             triple: host_triple().into(),
             wrong_sha256: false,
             entries: None,
+            notes: None,
         }
     }
 
@@ -131,6 +134,11 @@ impl PackageSpec {
         self
     }
 
+    pub fn with_notes(mut self, url: &str) -> PackageSpec {
+        self.notes = Some(url.into());
+        self
+    }
+
     pub fn wrong_checksum(mut self) -> PackageSpec {
         self.wrong_sha256 = true;
         self
@@ -154,6 +162,29 @@ fn program(name: &'static str, label: &str, version: &str) -> FileSpec {
     }
 }
 
+/// The installer's own package of a test feed (the `installer` block).
+#[derive(Clone)]
+pub struct InstallerSpec {
+    pub version: String,
+    pub files: Vec<FileSpec>,
+    pub triple: String,
+}
+
+impl InstallerSpec {
+    pub fn new(version: &str, files: Vec<FileSpec>) -> InstallerSpec {
+        InstallerSpec { version: version.into(), files, triple: host_triple().into() }
+    }
+
+    pub fn archive_name(&self) -> String {
+        let ext = if self.triple.contains("windows") { "zip" } else { "tar.zst" };
+        format!("taco-installer-{}-{}.{ext}", self.version, self.triple)
+    }
+
+    pub fn archive(&self) -> Vec<u8> {
+        if self.triple.contains("windows") { make_zip(&self.files) } else { make_tar_zst(&self.files) }
+    }
+}
+
 /// A feed of a test, before it is signed.
 #[derive(Clone)]
 pub struct FeedSpec {
@@ -164,6 +195,8 @@ pub struct FeedSpec {
     pub packages: Vec<PackageSpec>,
     pub workloads: Vec<(String, Vec<String>)>,
     pub next_keys: Vec<String>,
+    /// The `installer` block; absent in most feeds, as it is optional.
+    pub installer: Option<InstallerSpec>,
     /// Where the archives are served; `publish` fills it in.
     pub base_url: String,
 }
@@ -178,6 +211,7 @@ impl FeedSpec {
             packages: vec![],
             workloads: vec![],
             next_keys: vec![],
+            installer: None,
             base_url: "http://127.0.0.1:9".into(),
         }
     }
@@ -205,19 +239,23 @@ impl FeedSpec {
                 if let Some(e) = &p.entries {
                     target["entries"] = e.clone();
                 }
-                json!({
+                let mut package = json!({
                     "id": p.id,
                     "version": p.version,
                     "title": p.id,
                     "license": "MIT",
                     "depends": p.depends,
                     "targets": { p.triple.clone(): target },
-                })
+                });
+                if let Some(n) = &p.notes {
+                    package["notes"] = json!(n);
+                }
+                package
             })
             .collect();
         let workloads: Vec<Value> =
             self.workloads.iter().map(|(id, pk)| json!({ "id": id, "title": id, "packages": pk })).collect();
-        let feed = json!({
+        let mut feed = json!({
             "format": self.format,
             "channel": self.channel,
             "published": self.published,
@@ -226,6 +264,17 @@ impl FeedSpec {
             "packages": packages,
             "workloads": workloads,
         });
+        if let Some(i) = &self.installer {
+            let archive = i.archive();
+            feed["installer"] = json!({
+                "version": i.version,
+                "packages": { i.triple.clone(): {
+                    "url": format!("{}/{}", self.base_url, i.archive_name()),
+                    "sha256": sha256_bytes(&archive),
+                    "size": archive.len(),
+                } },
+            });
+        }
         serde_json::to_vec_pretty(&feed).unwrap()
     }
 
@@ -236,6 +285,9 @@ impl FeedSpec {
         let sig = key.sign(&json);
         for p in &self.packages {
             server.put(&format!("/{}", p.archive_name()), p.archive());
+        }
+        if let Some(i) = &self.installer {
+            server.put(&format!("/{}", i.archive_name()), i.archive());
         }
         server.put(&format!("/{}.json", self.channel), json);
         server.put(&format!("/{}.json.sig", self.channel), sig);
@@ -256,6 +308,8 @@ struct Shared {
     /// For a path: send only this many body bytes of the next full response, then close the connection.
     break_once: Mutex<HashMap<String, usize>>,
     log: Mutex<Vec<Request>>,
+    /// Milliseconds to wait after each 16 KiB of a body; 0 is full speed.
+    slow_ms: std::sync::atomic::AtomicU64,
 }
 
 /// An HTTP server on a loopback port, for the feed and the archives of a test.
@@ -307,6 +361,11 @@ impl FeedServer {
         self.shared.break_once.lock().unwrap().insert(path.to_string(), bytes);
     }
 
+    /// Makes every download wait `ms` milliseconds after each 16 KiB, so that a test can act while one runs.
+    pub fn set_slow(&self, ms: u64) {
+        self.shared.slow_ms.store(ms, Ordering::Relaxed);
+    }
+
     pub fn requests(&self) -> Vec<Request> {
         self.shared.log.lock().unwrap().clone()
     }
@@ -319,6 +378,20 @@ impl Drop for FeedServer {
             let _ = t.join();
         }
     }
+}
+
+/// Writes a body, in pieces with a pause between them when the server is set to be slow.
+fn write_body(out: &mut TcpStream, body: &[u8], shared: &Shared) -> std::io::Result<()> {
+    let slow = shared.slow_ms.load(Ordering::Relaxed);
+    if slow == 0 {
+        return out.write_all(body);
+    }
+    for piece in body.chunks(16 * 1024) {
+        out.write_all(piece)?;
+        out.flush()?;
+        std::thread::sleep(Duration::from_millis(slow));
+    }
+    Ok(())
 }
 
 fn handle(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
@@ -363,7 +436,7 @@ fn handle(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
                 part.len(),
                 total - 1
             )?;
-            out.write_all(part)?;
+            write_body(&mut out, part, shared)?;
         }
         Some(_) => {
             shared.log.lock().unwrap().push(Request { path, range_start, status: 416 });
@@ -386,7 +459,7 @@ fn handle(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
                     // Closing with the promised length unmet: the client sees a broken download.
                     let _ = out.shutdown(std::net::Shutdown::Both);
                 }
-                None => out.write_all(&body)?,
+                None => write_body(&mut out, &body, shared)?,
             }
         }
     }

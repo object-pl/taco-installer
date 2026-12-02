@@ -1,0 +1,42 @@
+[package]
+name = "taco-installer-window"
+description = "The window of the Taco Installer, built from the UI crates of Taco"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+taco-installer-engine = { path = "../engine" }
+# The UI crates of Taco (MIT), pinned to a commit of develop of object-pl/taco-editor.
+taco-ui = { git = "https://github.com/object-pl/taco-editor", rev = "71e1818b00f110c5da822d3a3645085281412d7e" }
+taco-render = { git = "https://github.com/object-pl/taco-editor", rev = "71e1818b00f110c5da822d3a3645085281412d7e" }
+taco-platform = { git = "https://github.com/object-pl/taco-editor", rev = "71e1818b00f110c5da822d3a3645085281412d7e" }
+taco-platform-winit = { git = "https://github.com/object-pl/taco-editor", rev = "71e1818b00f110c5da822d3a3645085281412d7e" }
+taco-platform-windows = { git = "https://github.com/object-pl/taco-editor", rev = "71e1818b00f110c5da822d3a3645085281412d7e" }
+log = "0.4"
+clap = { version = "4", features = ["derive"] }
+
+[[bin]]
+name = "taco-installer-window"
+path = "src/main.rs"
+
+[[test]]
+name = "acceptance"
+path = "tests/acceptance/main.rs"
+harness = false
+
+[dev-dependencies]
+taco-installer-engine = { path = "../engine", features = ["testkit"] }
+# The automation host of Taco: the accessibility tree as a snapshot, input through the event path, PNG screenshots.
+taco-automation = { git = "https://github.com/object-pl/taco-editor", rev = "71e1818b00f110c5da822d3a3645085281412d7e" }
+# Reads the family name of a font file, to check that the screens use IBM Plex and Phosphor.
+swash = "0.2"
+cucumber = { version = "0.23", default-features = false }
+regex = "1"
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+tempfile = "3"
+serde_json = "1"
+base64 = "0.22"

@@ -70,6 +70,9 @@ pub struct Target {
     pub sha256: String,
     #[serde(default)]
     pub size: u64,
+    /// The size of the unpacked files, when the feed knows it; the window shows it as the disk size.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unpacked: u64,
     /// `zip` or `tar.zst`; taken from the end of the URL when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<String>,
@@ -154,6 +157,18 @@ impl Feed {
         }
         Ok(())
     }
+}
+
+/// Whether `offered` is a newer version than `have`; versions that are not semver are newer when they differ.
+pub fn version_newer(offered: &str, have: &str) -> bool {
+    match (semver::Version::parse(offered), semver::Version::parse(have)) {
+        (Ok(a), Ok(b)) => a > b,
+        _ => offered != have,
+    }
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 pub fn parse_time(text: &str) -> Result<OffsetDateTime> {

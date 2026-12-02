@@ -1,22 +1,48 @@
 # Taco Installer
 
-Installer and package manager for [Taco](https://github.com/object-pl/taco-editor): the editor, its node, the agents, rust-analyzer, the Android app and modules. It installs, updates, modifies, repairs and removes them from the command line; the window is planned (phase I2). The design is in [DESIGN.md](DESIGN.md).
+Installer and package manager for [Taco](https://github.com/object-pl/taco-editor): the editor, its node, the agents, rust-analyzer, the Android app and modules. It installs, updates, modifies, repairs and removes them, from a window and from the command line. The design is in [DESIGN.md](DESIGN.md).
 
-Phase I1 is implemented: the engine and the command line, for `taco-editor` and `taco-node` on Windows and Linux. The other packages and `android install` come in phase I3.
+Phases I1 and I2 are implemented: the engine, the command line, the window and the bootstrappers, for `taco-editor` and `taco-node` on Windows and Linux. The other packages and `android install` come in phase I3.
+
+| Program | What it is |
+|---|---|
+| `taco-setup` (`TacoSetup.exe` on Windows) | The bootstrapper. Reads the signed feed, installs the installer package into the install folder and opens the window. |
+| `taco-installer-window` | The window. On Windows a GUI program, so no console window opens. |
+| `taco-installer` | The command line. Without a command it starts `taco-installer-window` from the same folder. |
 
 ## Build
 
 ```
-cargo build --release -p taco-installer
+cargo build --release
 ```
 
-The program is `target/release/taco-installer` (`taco-installer.exe` on Windows). Rust 1.91 or newer.
+The programs are in `target/release`. Rust 1.91 or newer. On Linux the window needs the development files of fontconfig (`libfontconfig1-dev`, `fontconfig-devel`); the programs load X11, Wayland and Vulkan at run time.
 
-The release key is not built in yet (see `RELEASE_PUBLIC_KEY_HEX` in `crates/engine/src/keys.rs`). Until it is, every command that reads the feed needs `--feed-key <64 hex digits>`.
+The published name of the Windows bootstrapper is `TacoSetup.exe`: the release workflow copies `taco-setup.exe` under that name.
+
+The release key is not built in yet (see `RELEASE_PUBLIC_KEY_HEX` in `crates/engine/src/keys.rs`). Until it is, every program that reads the feed needs `--feed-key <64 hex digits>`.
+
+## The window
+
+`taco-installer` with no command, the Start menu entry "Taco Installer" and the bootstrapper open it. It takes the options of the table below. It is built from the UI crates of Taco (`taco-ui`, `taco-render`, `taco-platform-winit`, pinned by commit in `crates/window/Cargo.toml`), so it has square corners, no shadows, IBM Plex and Phosphor Thin icons (all compiled in, see `crates/window/assets/fonts`), and an AccessKit tree for NVDA and Orca.
+
+| Screen | What it shows |
+|---|---|
+| Installed | One card per installed package: version, whether the feed has a newer one, size on the disk, and the buttons Update, Modify, Repair, Uninstall and Release notes. Uninstall asks first. A notice appears while the editor runs. |
+| Available | A card per package of the feed that is not installed and has a build for this platform: version, download size, licence, dependencies, and Install. |
+| Modify | Tabs Workloads and Individual components with a switch each. Below them: the download size, the size on the disk (an estimate of three times the download unless the feed gives `unpacked`), the packages that would be added, installed as dependencies or removed, and the install location. The location can be typed while nothing is installed. |
+| Progress | One row per package with its own bar (waiting, downloading, unpacking, done), Cancel while a job runs, and the result. A job that finds the editor running ends with Retry. |
+| Settings | Channel (Stable or Preview), proxy, keeping downloaded archives, and Remove everything with the option to remove settings and keys. |
+
+Everything that reads the network or the disk runs on a worker thread through `taco_installer_engine::job`, the code the command line runs. On start the window reads the feed; when the feed's `installer` block names a newer version than the running program, the installer package is installed first and the new window takes over.
+
+Screenshots of each screen, taken on the Windows VM, are in [docs/screenshots](docs/screenshots).
 
 ## Use
 
 ```
+taco-setup [--no-start] [options]
+taco-installer                       # opens the window
 taco-installer list [--available]
 taco-installer install --workload editor [--workload <id>] [--package <id>]
 taco-installer install --config taco.installconfig --quiet
@@ -29,27 +55,34 @@ taco-installer export taco.installconfig
 taco-installer android install      # not available yet, phase I3
 ```
 
-Options that every command takes:
+Options that every command, the window and the bootstrapper take:
 
 | Option | Meaning |
 |---|---|
 | `--root <dir>` | Install folder. Default: `%LOCALAPPDATA%\Programs\Taco` on Windows, `~/.local/share/taco` on Linux. |
-| `--channel stable\|preview` | Feed channel. Default: the channel of the last install, then `stable`. |
-| `--feed-url <url>` | Address of the feed. The signature is read from the same address plus `.sig`. Default: `https://github.com/object-pl/taco-editor/releases/download/feed/<channel>.json`. |
+| `--channel stable\|preview` | Feed channel. Default: the channel set in the window, then the channel of the last install, then `stable`. |
+| `--feed-url <url>` | Address of the feed. The signature is read from the same address plus `.sig`; `{channel}` in the address is replaced by the channel in use. Default: `https://github.com/object-pl/taco-editor/releases/download/feed/<channel>.json`. |
 | `--feed-key <hex>` | Ed25519 public key that replaces the compiled-in release key. |
-| `--keep-downloads` | Keep the downloaded archives in `<root>/cache`. |
+| `--proxy <url>` | HTTP proxy for the feed and the downloads, `http://host:port`. Default: the one saved in the window, then `HTTPS_PROXY` and `HTTP_PROXY`. |
+| `--keep-downloads` | Keep the downloaded archives in `<root>/cache`. Also set by the Settings screen. |
 | `--no-activate` | Do not start or stop the node and do not run `systemctl --user`. |
 | `--quiet` | Print only notes and errors. |
+
+The window saves the channel, the proxy and keeping downloads in `installer.json` in the settings folder of Taco (`%APPDATA%\Taco`, `~/.config/taco`, or `TACO_CONFIG_DIR`). The command line reads that file for what its options leave open.
 
 ### What a command does
 
 - `install` fetches the feed, checks it, resolves workloads and dependencies, downloads each package that is not installed at the feed's version, checks its sha256, unpacks it into `packages/<id>/<version>`, makes the system entries and then writes `state.json`. The feed has to pass four checks first: the Ed25519 signature, the format, the expiry time and the age (a feed older than the newest one seen on the channel is refused).
-- `update` does the same for packages that are installed and have a newer version in the feed. The new version is unpacked next to the old one and the switch is the replacement of `state.json`. A failure before that (wrong checksum, broken archive, no network) leaves the installed version as it was. The version before the switch stays as the rollback; the one before that is deleted.
+- `update` first installs a newer installer package when the feed has one and continues in it. Then it does the same as `install` for packages that are installed and have a newer version in the feed. The new version is unpacked next to the old one and the switch is the replacement of `state.json`. A failure before that (wrong checksum, broken archive, no network) leaves the installed version as it was. The version before the switch stays as the rollback; the one before that is deleted.
 - `rollback <package>` switches back to the version before the last update. Calling it again goes forward.
 - `modify --remove <id>` removes a package and the dependencies that nothing else needs. It refuses to remove a package that another installed package depends on.
 - `repair` compares every file of the installed versions with the checksums kept at install time, downloads again what differs and makes the system entries again.
-- `uninstall` removes all packages and their system entries. The settings (`%APPDATA%\Taco`, `~/.config/taco`, or `TACO_CONFIG_DIR`) and the keys of the group stay unless `--remove-settings` is given.
+- `uninstall` removes all packages, their system entries and the installer package. The settings (`%APPDATA%\Taco`, `~/.config/taco`, or `TACO_CONFIG_DIR`) and the keys of the group stay unless `--remove-settings` is given.
 - `export` writes the workloads, the single packages and the channel as JSON. `install --config` reads that file.
+
+### The editor is closed first
+
+Switching, repairing, rolling back or removing `taco-editor` needs its files. When a program of the installed editor runs (any file under `packages/taco-editor`), the operation stops before it changes anything and says `taco-editor is running (pid 1234); close it and try again`. At a terminal the command line then asks whether to try again; in a script it exits with an error. The window shows the same message on the Progress screen with a Retry button.
 
 ### System entries
 
@@ -57,11 +90,19 @@ Per user, without administrator rights. The installer makes them from the feed's
 
 | | Windows | Linux |
 |---|---|---|
-| Editor | Start menu shortcut `Taco.lnk` | `~/.local/bin/taco`, `~/.local/share/applications/taco.desktop` |
+| Editor | Start menu shortcut `Taco.lnk`, command shim `<root>\bin\taco.cmd` | `~/.local/bin/taco`, `~/.local/share/applications/taco.desktop` |
 | Node | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `TacoNode` (`taco-tray.exe`) | `~/.local/bin/taco-node`, `~/.config/systemd/user/taco-node.service` |
-| Product | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Taco` | none |
+| Installer | Start menu shortcut `Taco Installer.lnk`, `taco-installer.cmd` | `~/.local/bin/taco-installer`, `taco-installer.desktop` |
+| Product | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Taco` ("Apps and features") | none |
+| Path | `<root>\bin` added to `Path` in `HKCU\Environment`, announced with `WM_SETTINGCHANGE`; removed with the last shim | none (`~/.local/bin`) |
 
-A package target in the feed can carry an `entries` list (`kind` is `shortcut`, `launcher` or `autostart`; `name`; `exe` relative to the package folder; optional `title` and `args`). Without it the installer uses the defaults for `taco-editor` and `taco-node` shown above.
+A command shim starts a GUI program without waiting for it (it reads the PE subsystem of the program) and a console program with waiting. A package target in the feed can carry an `entries` list (`kind` is `shortcut`, `launcher` or `autostart`; `name`; `exe` relative to the package folder; optional `title` and `args`). Without it the installer uses the defaults for `taco-editor`, `taco-node` and `taco-installer`.
+
+Activation: an install or update of `taco-node` starts it (a systemd user unit on Linux, a detached start of the autostart program on Windows), a removal stops it. `--no-activate` leaves that out.
+
+### The installer package
+
+The feed may have an `installer` block with a version and, per platform, an archive holding `taco-installer`, `taco-installer-window` and nothing else that matters (`.exe` on Windows). The bootstrapper and `update` install it into `<root>/installer/<version>`, next to the running version, so a running program is never overwritten. The previous folder is removed on the next change; Windows keeps a running program's folder until it ends. A feed without the block is fine: nothing is updated and the bootstrapper reports it.
 
 ### Archives
 
@@ -75,10 +116,12 @@ cargo test --workspace
 
 - Unit tests in `crates/engine/src`.
 - `crates/engine/tests/flow.rs` runs the engine against a feed that a local HTTP server serves, including a download that breaks half way and resumes with a `Range` request.
-- `tests/features/*.feature` are Gherkin scenarios that run the real `taco-installer` binary against a signed local feed (`crates/cli/tests/acceptance`). Scenarios tagged `@linux` or `@windows` run on that system only. On Windows they read and write the real `HKCU` keys of the user and remove them again.
+- `tests/features/*.feature` are Gherkin scenarios that run the real programs against a signed local feed (`crates/cli/tests/acceptance`): install, update, rollback, repair, uninstall, system entries, the editor-running check, the Windows Path entry, activation with a stand-in node (systemd on Linux, the autostart program on Windows), the installer's self-update and the bootstrapper. Scenarios tagged `@linux` or `@windows` run on that system only, `@systemd` ones where `systemctl --user` works. On Windows they read and write the real `HKCU` keys of the user and remove them again.
+- Features tagged `@window` (`window_*.feature`) drive the window without a GPU or a screen, through its accessibility tree, the way the acceptance tests of Taco drive the editor (`crates/window/tests/acceptance`). They press buttons, tick switches, type, wait for the worker thread, and check `state.json`, the saved settings, the accessibility audit of `taco-ui` and the fonts and shapes of the scene.
+- `window_screenshots.feature` runs only when `TACO_SCREENSHOTS` names a folder, and needs a GPU. `scripts/windows-vm-test.sh --screenshots` runs it on the VM and copies the pictures to `docs/screenshots`.
 
-`scripts/windows-vm-test.sh` cross-builds the tests with `cargo xwin` and runs them on the Windows VM `taco-win11` (from LAPTOP-MZ1).
+`scripts/windows-vm-test.sh` cross-builds the tests with `cargo xwin` and runs them on the Windows VM `taco-win11` (from LAPTOP-MZ1). `scripts/sync-mz1.sh` copies the tree to `~/work/<branch>` on LAPTOP-MZ1; build there with `PKG_CONFIG_PATH=$HOME/fc-prefix/pkgconfig`.
 
 ## Licence
 
-MIT.
+MIT. The window embeds IBM Plex (SIL Open Font License 1.1) and Phosphor Icons (MIT); see `crates/window/assets/fonts`.

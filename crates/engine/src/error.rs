@@ -54,6 +54,10 @@ pub enum Error {
     State { path: PathBuf, message: String },
     #[error("another installer is working on {0}")]
     Locked(PathBuf),
+    #[error("cancelled")]
+    Cancelled,
+    #[error("{package} is running ({pids}); close it and try again")]
+    EditorRunning { package: String, pids: String },
     #[error("{0}")]
     Other(String),
 }

@@ -1,105 +1,16 @@
-//! `taco-installer`: the command line of the Taco Installer. It is a thin layer over the engine.
+//! `taco-installer`: the command line of the Taco Installer. It is a thin layer over the engine's `job` module,
+//! the code the window runs too. With no command it starts the window program next to it.
 
-use std::path::PathBuf;
+mod args;
+
+use std::io::{BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand};
-use taco_installer_engine::{Change, Event, Feed, InstallConfig, Installer, Options, host_triple};
-
-#[derive(Parser)]
-#[command(name = "taco-installer", version, about = "Installs, updates, repairs and removes Taco")]
-struct Cli {
-    #[command(flatten)]
-    global: Global,
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Args)]
-struct Global {
-    /// Install folder (default: %LOCALAPPDATA%\Programs\Taco, or ~/.local/share/taco)
-    #[arg(long, global = true, value_name = "DIR")]
-    root: Option<PathBuf>,
-    /// Channel of the feed: stable or preview (default: the channel of the last install, then stable)
-    #[arg(long, global = true, value_name = "NAME")]
-    channel: Option<String>,
-    /// Address of the feed, instead of the GitHub Releases one; the signature is at the same address plus .sig
-    #[arg(long, global = true, value_name = "URL")]
-    feed_url: Option<String>,
-    /// Public key of the feed as 64 hex digits, instead of the release key built into this program
-    #[arg(long, global = true, value_name = "HEX")]
-    feed_key: Option<String>,
-    /// Keep the downloaded archives in the cache folder
-    #[arg(long, global = true)]
-    keep_downloads: bool,
-    /// Do not start or stop programs and do not run systemctl
-    #[arg(long, global = true)]
-    no_activate: bool,
-    /// Print only errors
-    #[arg(long, short, global = true)]
-    quiet: bool,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    /// Show what is installed, or with --available what the feed offers
-    List {
-        #[arg(long)]
-        available: bool,
-    },
-    /// Install workloads and packages, with what they depend on
-    Install {
-        #[arg(long = "workload", value_name = "ID")]
-        workloads: Vec<String>,
-        #[arg(long = "package", value_name = "ID")]
-        packages: Vec<String>,
-        /// A taco.installconfig written by `export`
-        #[arg(long, value_name = "FILE")]
-        config: Option<PathBuf>,
-    },
-    /// Update installed packages
-    Update {
-        /// Update everything installed (the default when no package is named)
-        #[arg(long, conflicts_with = "package")]
-        all: bool,
-        package: Option<String>,
-    },
-    /// Change what is installed
-    Modify {
-        #[arg(long = "remove", value_name = "ID", required = true)]
-        remove: Vec<String>,
-    },
-    /// Go back to the version a package had before its last update
-    Rollback { package: String },
-    /// Check the installed files against their checksums and download again what differs
-    Repair,
-    /// Remove everything this installer installed
-    Uninstall {
-        /// Remove all packages (this is what the command does; the flag only makes it explicit)
-        #[arg(long)]
-        all: bool,
-        /// Also remove the settings and the group's keys
-        #[arg(long)]
-        remove_settings: bool,
-    },
-    /// Write the workloads, packages and channel to a taco.installconfig
-    Export { file: PathBuf },
-    /// Android devices (comes in phase I3)
-    Android {
-        #[command(subcommand)]
-        command: AndroidCommand,
-    },
-}
-
-#[derive(Subcommand)]
-enum AndroidCommand {
-    /// Install the Android app over adb
-    Install {
-        #[arg(long)]
-        device: Option<String>,
-    },
-}
+use args::{AndroidCommand, Cli, Command, Global, options, options_without_saved};
+use clap::Parser;
+use taco_installer_engine::job::{self, Job, Outcome};
+use taco_installer_engine::{Error, Event, Feed, InstallConfig, Installer, WINDOW_NAME, host_triple};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -109,18 +20,6 @@ fn main() -> ExitCode {
             eprintln!("error: {e:#}");
             ExitCode::FAILURE
         }
-    }
-}
-
-fn options(g: &Global) -> Options {
-    Options {
-        root: g.root.clone(),
-        feed_url: g.feed_url.clone(),
-        feed_key: g.feed_key.clone(),
-        channel: g.channel.clone(),
-        keep_downloads: g.keep_downloads,
-        activate: !g.no_activate,
-        installer_exe: std::env::current_exe().ok(),
     }
 }
 
@@ -135,6 +34,8 @@ fn report(e: &Event, quiet: bool) {
     match e {
         Event::Note(m) => eprintln!("note: {m}"),
         _ if quiet => {}
+        Event::Begin { id, version, .. } => println!("fetching {id} {version}"),
+        Event::Unpacking { id } => println!("unpacking {id}"),
         Event::Download { id, done, total } => {
             if *total > 0 {
                 println!("downloading {id}: {} of {} MB", done / 1_000_000, total / 1_000_000);
@@ -150,9 +51,54 @@ fn report(e: &Event, quiet: bool) {
     }
 }
 
+/// Runs a job. When the editor is running and a person is at the terminal, says so and offers to try again
+/// once it is closed; in a script the error ends the command.
+fn run_job(g: &Global, installer: &mut Installer, feed: Option<&Feed>, job: &Job) -> Result<Outcome> {
+    loop {
+        let interactive = !g.quiet && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        match job::run(installer, feed, job) {
+            Err(e @ Error::EditorRunning { .. }) if interactive => {
+                eprint!("{e}.\nPress Enter to try again, or type q and Enter to stop: ");
+                let _ = std::io::stderr().flush();
+                let mut line = String::new();
+                let read = std::io::stdin().lock().read_line(&mut line);
+                if read.is_err() || line.is_empty() || line.trim().eq_ignore_ascii_case("q") {
+                    return Err(e.into());
+                }
+            }
+            other => return other.map_err(anyhow::Error::from),
+        }
+    }
+}
+
+/// Starts the window program that sits next to this one, with the same arguments, and returns at once.
+fn start_window() -> Result<ExitCode> {
+    let me = std::env::current_exe().context("find this program")?;
+    let window = me.with_file_name(WINDOW_NAME);
+    if !window.is_file() {
+        bail!("{} is not next to {}; reinstall the installer", WINDOW_NAME, me.display());
+    }
+    let mut cmd = std::process::Command::new(&window);
+    cmd.args(std::env::args_os().skip(1));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: the window outlives the console it was started from.
+        cmd.creation_flags(0x0000_0008 | 0x0000_0200);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.spawn().with_context(|| format!("start {}", window.display()))?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run(cli: Cli) -> Result<ExitCode> {
     let g = &cli.global;
-    match cli.command {
+    let Some(command) = cli.command else { return start_window() };
+    match command {
         Command::List { available } => {
             let mut installer = open(g)?;
             if !available {
@@ -172,49 +118,57 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Install { workloads, packages, config } => {
             let (mut workloads, mut packages) = (workloads, packages);
-            let mut g_channel = None;
+            let mut opts = options_without_saved(g);
             if let Some(path) = config {
                 let text = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
                 let c = InstallConfig::parse(&text)?;
                 workloads.extend(c.workloads);
                 packages.extend(c.packages);
-                g_channel = Some(c.channel);
+                if opts.channel.is_none() {
+                    opts.channel = Some(c.channel);
+                }
             }
             if workloads.is_empty() && packages.is_empty() {
                 bail!("name something to install: --workload <id>, --package <id> or --config <file>");
             }
-            let mut opts = options(g);
-            if opts.channel.is_none() {
-                opts.channel = g_channel;
-            }
-            let mut installer = Installer::open(opts)?;
+            let mut installer = Installer::open(taco_installer_engine::settings::with_saved(opts))?;
             let quiet = g.quiet;
             installer.set_reporter(Box::new(move |e| report(e, quiet)));
-            let feed = installer.fetch_feed()?;
-            let changes = installer.install(&feed, &workloads, &packages)?;
-            if changes.is_empty() && !g.quiet {
+            let out = run_job(g, &mut installer, None, &Job::Install { workloads, packages })?;
+            if out.changes.is_empty() && !g.quiet {
                 println!("everything asked for is installed already");
             }
         }
         Command::Update { all: _, package } => {
             let mut installer = open(g)?;
             let feed = installer.fetch_feed()?;
-            let changes = installer.update(&feed, package.as_deref())?;
-            if changes.is_empty() && !g.quiet {
+            // The installer updates itself before it updates anything else, then the new program does the rest.
+            if let Some(done) = job::self_update(&mut installer, &feed, env!("CARGO_PKG_VERSION"))? {
+                eprintln!("note: the installer updated itself to {}; continuing with the new version", done.version);
+                // The new program needs the lock of the install folder.
+                drop(installer);
+                let args: Vec<_> = std::env::args_os().skip(1).collect();
+                let status = job::run_updated(&done.cli, &args, &done.version)
+                    .with_context(|| format!("start {}", done.cli.display()))?;
+                return Ok(if status.success() { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+            }
+            let out = run_job(g, &mut installer, Some(&feed), &Job::Update { only: package })?;
+            if out.changes.is_empty() && !g.quiet {
                 println!("everything is up to date");
             }
         }
         Command::Modify { remove } => {
             let mut installer = open(g)?;
-            installer.modify_remove(&remove)?;
+            run_job(g, &mut installer, None, &Job::Remove { ids: remove })?;
         }
         Command::Rollback { package } => {
             let mut installer = open(g)?;
-            installer.rollback(&package)?;
+            run_job(g, &mut installer, None, &Job::Rollback { id: package })?;
         }
         Command::Repair => {
             let mut installer = open(g)?;
-            let r = installer.repair()?;
+            let out = run_job(g, &mut installer, None, &Job::Repair)?;
+            let r = out.repair.expect("a repair reports");
             if !g.quiet {
                 println!("checked {} installed version(s), repaired {}", r.checked, r.repaired.len());
             }
@@ -227,8 +181,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Uninstall { all: _, remove_settings } => {
             let mut installer = open(g)?;
-            let changes: Vec<Change> = installer.uninstall(remove_settings)?;
-            if changes.is_empty() && !g.quiet {
+            let out = run_job(g, &mut installer, None, &Job::Uninstall { remove_settings })?;
+            if out.changes.is_empty() && !g.quiet {
                 println!("nothing was installed");
             }
         }

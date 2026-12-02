@@ -20,15 +20,27 @@ fn features_dir() -> PathBuf {
     })
 }
 
+fn systemd_user_available() -> bool {
+    !cfg!(windows)
+        && std::process::Command::new("systemctl")
+            .args(["--user", "show-environment"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+}
+
 fn runs_here(feature: &gherkin::Feature, rule: Option<&gherkin::Rule>, scenario: &gherkin::Scenario) -> bool {
     let mut tags = feature.tags.clone();
     if let Some(r) = rule {
         tags.extend(r.tags.iter().cloned());
     }
     tags.extend(scenario.tags.iter().cloned());
+    // Scenarios that need the user's systemd (activation on Linux) are left out where there is none, as on CI.
+    if tags.iter().any(|t| t == "systemd") && !systemd_user_available() {
+        return false;
+    }
     let here = if cfg!(windows) { "windows" } else { "linux" };
     let other = if cfg!(windows) { "linux" } else { "windows" };
-    !tags.iter().any(|t| t == other || t == "pending")
+    !tags.iter().any(|t| t == other || t == "pending" || t == "window")
         && (!tags.iter().any(|t| t == "windows" || t == "linux") || tags.iter().any(|t| t == here))
 }
 

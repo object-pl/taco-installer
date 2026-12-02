@@ -2,7 +2,9 @@
 //! PATH, the autostart of a program, and the uninstall entry of the whole product. The installer makes them
 //! itself from the feed's declaration; no program of a package runs for this.
 //!
-//! Windows: Start menu shortcut (`.lnk`), `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, and
+//! Windows: Start menu shortcut (`.lnk`), a command shim (`<root>\bin\<name>.cmd`) with `<root>\bin` added to the
+//! user's `Path` (`HKCU\Environment`, announced with `WM_SETTINGCHANGE`),
+//! `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, and
 //! `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Taco`.
 //! Linux: a `.desktop` file, a link in `~/.local/bin`, a systemd user unit.
 
@@ -33,7 +35,10 @@ pub fn default_entries(id: &str) -> Vec<Entry> {
         args: vec![],
     };
     match (id, cfg!(windows)) {
-        ("taco-editor", true) => vec![entry(EntryKind::Shortcut, "Taco", "taco.exe", Some("Taco"))],
+        ("taco-editor", true) => vec![
+            entry(EntryKind::Shortcut, "Taco", "taco.exe", Some("Taco")),
+            entry(EntryKind::Launcher, "taco", "taco.exe", None),
+        ],
         ("taco-editor", false) => vec![
             entry(EntryKind::Launcher, "taco", "taco", None),
             entry(EntryKind::Shortcut, "taco", "taco", Some("Taco")),
@@ -42,6 +47,14 @@ pub fn default_entries(id: &str) -> Vec<Entry> {
         ("taco-node", false) => vec![
             entry(EntryKind::Launcher, "taco-node", "taco-node", None),
             entry(EntryKind::Autostart, "taco-node", "taco-node", Some("Taco node")),
+        ],
+        ("taco-installer", true) => vec![
+            entry(EntryKind::Shortcut, "Taco Installer", "taco-installer-window.exe", Some("Taco Installer")),
+            entry(EntryKind::Launcher, "taco-installer", "taco-installer.exe", None),
+        ],
+        ("taco-installer", false) => vec![
+            entry(EntryKind::Launcher, "taco-installer", "taco-installer", None),
+            entry(EntryKind::Shortcut, "taco-installer", "taco-installer-window", Some("Taco Installer")),
         ],
         _ => vec![],
     }
@@ -258,10 +271,12 @@ mod platform {
     use std::process::{Command, Stdio};
 
     use winreg::RegKey;
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
+    use winreg::types::FromRegValue;
 
     use super::*;
 
+    pub const ENV_KEY: &str = "Environment";
     pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Taco";
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -275,12 +290,122 @@ mod platform {
         Error::io(what.to_string(), e)
     }
 
+    /// True when the program is a Windows GUI program (PE subsystem 2), which a command shim starts without
+    /// waiting for it. Anything that cannot be read as a PE file counts as a console program.
+    fn is_gui(exe: &Path) -> bool {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut f) = fs::File::open(exe) else { return false };
+        let mut head = [0u8; 64];
+        if f.read_exact(&mut head).is_err() || &head[..2] != b"MZ" {
+            return false;
+        }
+        let pe = u32::from_le_bytes([head[60], head[61], head[62], head[63]]) as u64;
+        let mut buf = [0u8; 4 + 20 + 70];
+        if f.seek(SeekFrom::Start(pe)).is_err() || f.read_exact(&mut buf).is_err() || &buf[..4] != b"PE\0\0" {
+            return false;
+        }
+        // The subsystem is 68 bytes into the optional header, which follows the 20 bytes of the file header.
+        u16::from_le_bytes([buf[24 + 68], buf[24 + 69]]) == 2
+    }
+
+    fn same_dir(a: &str, b: &str) -> bool {
+        a.trim().trim_end_matches('\\').eq_ignore_ascii_case(b.trim().trim_end_matches('\\'))
+    }
+
+    /// Tells running programs (Explorer, new terminals) that the environment changed.
+    fn broadcast_environment_change() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+        };
+        let name: Vec<u16> = "Environment\0".encode_utf16().collect();
+        let mut result = 0usize;
+        // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call; the timeout keeps a hung
+        // window from blocking the installer.
+        unsafe {
+            SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                0,
+                name.as_ptr() as isize,
+                SMTO_ABORTIFHUNG,
+                5000,
+                &mut result,
+            );
+        }
+    }
+
+    /// Writes the user's `Path` with the same registry type it had (usually `REG_EXPAND_SZ`).
+    fn write_path(key: &RegKey, value: &str, vtype: winreg::enums::RegType) -> Result<()> {
+        use winreg::types::ToRegValue;
+        let mut raw = value.to_string().to_reg_value();
+        raw.vtype = vtype;
+        key.set_raw_value("Path", &raw).map_err(|e| registry_error("write the user's Path", e))
+    }
+
+    /// Adds `dir` to the user's `Path` unless it is there. Returns whether it changed.
+    pub fn add_to_path(dir: &Path) -> Result<bool> {
+        let key = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(ENV_KEY)
+            .map_err(|e| registry_error("open HKCU\\Environment", e))?
+            .0;
+        let (current, vtype) = match key.get_raw_value("Path") {
+            Ok(raw) => {
+                let vtype = raw.vtype.clone();
+                (String::from_reg_value(&raw).unwrap_or_default(), vtype)
+            }
+            Err(_) => (String::new(), winreg::enums::RegType::REG_EXPAND_SZ),
+        };
+        let dir = dir.to_string_lossy();
+        if current.split(';').any(|p| same_dir(p, &dir)) {
+            return Ok(false);
+        }
+        let next = if current.trim().is_empty() {
+            dir.to_string()
+        } else {
+            format!("{};{dir}", current.trim_end_matches(';'))
+        };
+        write_path(&key, &next, vtype)?;
+        broadcast_environment_change();
+        Ok(true)
+    }
+
+    /// Takes `dir` out of the user's `Path`.
+    pub fn remove_from_path(dir: &Path) -> Result<bool> {
+        let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(ENV_KEY, KEY_SET_VALUE | KEY_READ)
+        else {
+            return Ok(false);
+        };
+        let Ok(raw) = key.get_raw_value("Path") else { return Ok(false) };
+        let vtype = raw.vtype.clone();
+        let current = String::from_reg_value(&raw).unwrap_or_default();
+        let dir = dir.to_string_lossy();
+        let kept: Vec<&str> = current.split(';').filter(|p| !same_dir(p, &dir)).collect();
+        if kept.len() == current.split(';').count() {
+            return Ok(false);
+        }
+        write_path(&key, &kept.join(";"), vtype)?;
+        broadcast_environment_change();
+        Ok(true)
+    }
+
     pub fn apply_one(ctx: &Context, e: &Entry, exe: &Path, out: &mut Vec<Applied>) -> Result<()> {
         match e.kind {
-            EntryKind::Launcher => (ctx.warn)(&format!(
-                "launcher {} is not made on Windows yet (the PATH entry comes with the window, phase I2)",
-                e.name
-            )),
+            EntryKind::Launcher => {
+                let bin = &ctx.layout.bin_dir;
+                fs::create_dir_all(bin).ctx(|| format!("create {}", bin.display()))?;
+                let shim = bin.join(format!("{}.cmd", e.name));
+                let mut line = if is_gui(exe) { "start \"\" ".to_string() } else { String::new() };
+                line.push_str(&format!("\"{}\"", exe.display()));
+                for a in &e.args {
+                    line.push(' ');
+                    line.push_str(&quote(a));
+                }
+                line.push_str(" %*");
+                fs::write(&shim, format!("@echo off\r\n{line}\r\n")).ctx(|| format!("write {}", shim.display()))?;
+                out.push(Applied { kind: "file".into(), location: shim.to_string_lossy().into_owned(), unit: None });
+                add_to_path(bin)?;
+                out.push(Applied { kind: "path".into(), location: bin.to_string_lossy().into_owned(), unit: None });
+            }
             EntryKind::Shortcut => {
                 let path = ctx.layout.shortcut_dir.join(format!("{}.lnk", e.name));
                 fs::create_dir_all(&ctx.layout.shortcut_dir)
@@ -318,6 +443,17 @@ mod platform {
     }
 
     pub fn remove_one(_ctx: &Context, a: &Applied) -> Result<()> {
+        if a.kind == "path" {
+            // The folder leaves the Path with its last command shim.
+            let dir = Path::new(&a.location);
+            let shims_left = fs::read_dir(dir)
+                .map(|d| d.flatten().any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("cmd"))))
+                .unwrap_or(false);
+            if !shims_left {
+                remove_from_path(dir)?;
+            }
+            return Ok(());
+        }
         if a.kind == "registry" {
             if let Some((key, name)) = a.location.strip_prefix("HKCU\\").and_then(|r| r.split_once('|'))
                 && let Ok(k) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(key, KEY_SET_VALUE)
