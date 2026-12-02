@@ -1,0 +1,38 @@
+//! Acceptance tests of the Taco Installer: Gherkin features in `tests/features/` run against the real
+//! `taco-installer` binary, a feed signed with a test key and a local HTTP server.
+//!
+//! `cargo test -p taco-installer --test acceptance` runs them. Extra arguments after `--` are cucumber's
+//! (`--name`, `--tags`). A scenario tagged `@linux` or `@windows` runs on that system only. The folders of a
+//! scenario are in a temporary folder; on Windows the registry entries are real (HKCU) and are removed again
+//! when the scenario ends.
+
+mod steps;
+mod world;
+
+use std::path::PathBuf;
+
+use cucumber::{Cucumber, gherkin};
+
+/// The features folder: `TACO_FEATURES`, or `tests/features` of the repository.
+fn features_dir() -> PathBuf {
+    std::env::var_os("TACO_FEATURES").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("tests").join("features")
+    })
+}
+
+fn runs_here(feature: &gherkin::Feature, rule: Option<&gherkin::Rule>, scenario: &gherkin::Scenario) -> bool {
+    let mut tags = feature.tags.clone();
+    if let Some(r) = rule {
+        tags.extend(r.tags.iter().cloned());
+    }
+    tags.extend(scenario.tags.iter().cloned());
+    let here = if cfg!(windows) { "windows" } else { "linux" };
+    let other = if cfg!(windows) { "linux" } else { "windows" };
+    !tags.iter().any(|t| t == other || t == "pending")
+        && (!tags.iter().any(|t| t == "windows" || t == "linux") || tags.iter().any(|t| t == here))
+}
+
+fn main() {
+    let cucumber = Cucumber::new().steps(steps::collection()).max_concurrent_scenarios(1).fail_on_skipped();
+    futures::executor::block_on(cucumber.filter_run_and_exit(features_dir(), runs_here));
+}

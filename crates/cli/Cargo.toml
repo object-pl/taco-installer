@@ -1,0 +1,32 @@
+[package]
+name = "taco-installer"
+description = "Command line of the Taco Installer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "taco-installer"
+path = "src/main.rs"
+
+[[test]]
+name = "acceptance"
+path = "tests/acceptance/main.rs"
+harness = false
+
+[dependencies]
+taco-installer-engine = { path = "../engine" }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+
+[dev-dependencies]
+taco-installer-engine = { path = "../engine", features = ["testkit"] }
+# The Gherkin runner (MIT OR Apache-2.0), as in taco-editor: default features off, steps registered with the plain API.
+cucumber = { version = "0.23", default-features = false }
+regex = "1"
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+tempfile = "3"
+serde_json = "1"
