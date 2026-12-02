@@ -17,7 +17,7 @@ Phases I1 and I2 are implemented: the engine, the command line, the window and t
 | Windows | [TacoSetup.exe](https://github.com/object-pl/taco-installer/releases/latest/download/TacoSetup.exe) |
 | Linux | [taco-setup](https://github.com/object-pl/taco-installer/releases/latest/download/taco-setup), then `chmod +x taco-setup` |
 
-The nightly preview is at `https://github.com/object-pl/taco-installer/releases/tag/preview` (same file names, built to follow the preview feed). `TacoSetup.exe` is not code-signed yet, so Windows SmartScreen warns once. What the releases contain and how the feed of Taco learns about the installer: [docs/release.md](docs/release.md).
+There is no stable release yet, so the two links work from the first `v*` tag on. The nightly preview is at `https://github.com/object-pl/taco-installer/releases/tag/preview` (same file names, built to follow the preview feed). `TacoSetup.exe` is not code-signed yet, so Windows SmartScreen warns once. What the releases contain and how the feed of Taco learns about the installer: [docs/release.md](docs/release.md).
 
 ## Build
 

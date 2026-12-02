@@ -219,6 +219,18 @@ step!(run_command, |w, a| {
     w.run(&args);
 });
 
+step!(run_installed, |w, a| {
+    let args: Vec<String> = a[0].split_whitespace().map(str::to_string).collect();
+    let name = if cfg!(windows) { "taco-installer.exe" } else { "taco-installer" };
+    let dir = std::fs::read_dir(w.root().join("installer"))
+        .expect("the installer package is installed")
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.is_dir())
+        .expect("a version folder of the installer package");
+    w.run_exe(dir.join(name), &args);
+});
+
 // ---- Then: the command ----
 
 step!(succeeds, |w, _a| {
@@ -334,6 +346,18 @@ step!(installer_pkg_at, |w, a| {
     let name = if cfg!(windows) { "taco-installer.exe" } else { "taco-installer" };
     let exe = w.root().join("installer").join(&a[0]).join(name);
     assert!(exe.is_file(), "{} is missing", exe.display());
+});
+
+step!(root_removed, |w, _a| {
+    // On Windows the program that runs lives in the folder, so a detached command removes it a few seconds later.
+    let root = w.root();
+    for _ in 0..40 {
+        if !root.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    panic!("{} is still there", root.display());
 });
 
 step!(installer_pkg_absent, |w, _a| {
@@ -615,6 +639,12 @@ pub fn collection() -> Collection<InstallerWorld> {
     }
     let setup_pattern = re(&format!(r#"^I run the bootstrapper with {Q}$"#));
     c = c.given(None, setup_pattern.clone(), run_setup as Run).when(None, setup_pattern, run_setup as Run);
+    let installed_pattern = re(&format!(r#"^I run the installed installer with {Q}$"#));
+    c = c.given(None, installed_pattern.clone(), run_installed as Run).when(
+        None,
+        installed_pattern,
+        run_installed as Run,
+    );
     let run_pattern = re(&format!(r#"^I run {Q}$"#));
     c = c.given(None, run_pattern.clone(), run_command as Run).when(None, run_pattern, run_command as Run);
     let thens: Vec<(String, Run)> = vec![
@@ -646,6 +676,7 @@ pub fn collection() -> Collection<InstallerWorld> {
         (r#"^the node unit file (exists|does not exist)$"#.into(), unit_file_is),
         (format!(r#"^the installer package is installed at version {Q}$"#), installer_pkg_at),
         (r#"^the installer package is not installed$"#.into(), installer_pkg_absent),
+        (r#"^the install folder is removed within a few seconds$"#.into(), root_removed),
         (r#"^the installer entries (exist|do not exist)$"#.into(), installer_entries),
         (format!(r#"^the window program was started with {Q}$"#), window_started),
         (r#"^the window program was not started$"#.into(), window_not_started),
