@@ -35,8 +35,9 @@ Per release, for each target `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-
 | `installer-<channel>.json.sha256` | `sha256sum` line of the manifest. |
 
 Linux binaries are built on Ubuntu 22.04 and need glibc 2.35 or newer. Windows binaries link the C runtime
-statically. Archives of earlier nights are deleted from `preview` after the new ones are uploaded; the manifest is
-uploaded last, so it never names a file that is missing.
+statically. The archives of the three newest preview versions stay on `preview`, because the feed of `taco-editor` names
+the build it read, up to a day older than the newest; older ones are deleted after the new ones are uploaded. The
+manifest is uploaded last, so it never names a file that is missing.
 
 `scripts/package-release.sh` makes the archive and the bootstrapper file from a cargo `release` folder,
 `scripts/write-manifest.sh` the manifest.
