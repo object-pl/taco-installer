@@ -66,6 +66,13 @@ pub enum Command {
         /// A taco.installconfig written by `export`
         #[arg(long, value_name = "FILE")]
         config: Option<PathBuf>,
+        #[command(flatten)]
+        kilo: KiloArgs,
+    },
+    /// Change the server, model or key of the Kilo agent that is installed
+    Kilo {
+        #[command(flatten)]
+        kilo: KiloArgs,
     },
     /// Update installed packages (the installer updates itself first)
     Update {
@@ -94,7 +101,7 @@ pub enum Command {
     },
     /// Write the workloads, packages and channel to a taco.installconfig
     Export { file: PathBuf },
-    /// Android devices (comes in phase I3)
+    /// Android devices
     Android {
         #[command(subcommand)]
         command: AndroidCommand,
@@ -103,11 +110,36 @@ pub enum Command {
 
 #[derive(Subcommand)]
 pub enum AndroidCommand {
-    /// Install the Android app over adb
+    /// Install or update the Android app over adb (needs adb on the PATH, or TACO_ADB)
     Install {
-        #[arg(long)]
+        /// The serial of the device, from `adb devices` (needed when several are connected)
+        #[arg(long, value_name = "SERIAL")]
         device: Option<String>,
+        /// Uninstall an old build that is signed with another key without asking (only the Taco app is removed)
+        #[arg(long)]
+        allow_uninstall: bool,
     },
+    /// List the devices adb sees and the version of the app on each
+    List,
+}
+
+/// What the Kilo agent needs: an OpenAI-compatible server and a model. A key is read from a variable or a file,
+/// never from the command line, so that it does not appear in a process list or a shell history.
+#[derive(Args, Default, Clone)]
+pub struct KiloArgs {
+    /// Base address of the OpenAI-compatible server, for example http://192.0.2.10:8000/v1
+    #[arg(long, value_name = "URL")]
+    pub kilo_url: Option<String>,
+    /// Model id the server knows
+    #[arg(long, value_name = "ID")]
+    pub kilo_model: Option<String>,
+    /// Name of an environment variable that holds the API key of the server (stored in machine.toml, in the
+    /// entry of the agent)
+    #[arg(long, value_name = "VAR", conflicts_with = "kilo_key_file")]
+    pub kilo_key_env: Option<String>,
+    /// File whose first line is the API key of the server (stored in machine.toml, in the entry of the agent)
+    #[arg(long, value_name = "FILE")]
+    pub kilo_key_file: Option<PathBuf>,
 }
 
 /// The engine options for these arguments, without the saved settings.
@@ -122,6 +154,8 @@ pub fn options_without_saved(g: &Global) -> Options {
         installer_exe: std::env::current_exe().ok(),
         proxy: g.proxy.clone(),
         cancel: None,
+        kilo: None,
+        adb: None,
     }
 }
 

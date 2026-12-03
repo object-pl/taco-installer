@@ -58,6 +58,10 @@ pub enum Error {
     Cancelled,
     #[error("{package} is running ({pids}); close it and try again")]
     EditorRunning { package: String, pids: String },
+    #[error(
+        "agent-kilo needs the address of an OpenAI-compatible server and a model id (--kilo-url and --kilo-model, or the fields of the window)"
+    )]
+    KiloNeeded,
     #[error("{0}")]
     Other(String),
 }

@@ -45,6 +45,8 @@ trap finish EXIT
 cd "$repo"
 export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static -C link-arg=/IGNORE:4099"
 cargo xwin build -j4 --target "$triple" -p taco-installer -p taco-installer-window -p taco-setup || { echo "FAIL: build"; exit 1; }
+# The stand-in for adb that the scenarios of the Android app run against.
+cargo xwin build -j4 --target "$triple" -p taco-installer --example fake_adb || { echo "FAIL: build fake_adb"; exit 1; }
 
 # The executable of one test target, from cargo's JSON messages.
 test_exe() { # cargo test arguments...
@@ -72,6 +74,7 @@ for exe in taco-installer.exe taco-installer-window.exe taco-setup.exe; do
     vmscp "$target/$triple/debug/$exe" "taco@127.0.0.1:C:/taco/installer-test/" || { echo "FAIL: scp $exe"; exit 1; }
 done
 vmscp "$repo/tests/features" "taco@127.0.0.1:C:/taco/installer-test/features" || { echo "FAIL: scp features"; exit 1; }
+vmscp "$target/$triple/debug/examples/fake_adb.exe" "taco@127.0.0.1:C:/taco/installer-test/" || { echo "FAIL: scp fake_adb.exe"; exit 1; }
 vmscp "$engine_unit" "taco@127.0.0.1:C:/taco/installer-test/engine-unit.exe" || { echo "FAIL: scp"; exit 1; }
 vmscp "$engine_flow" "taco@127.0.0.1:C:/taco/installer-test/flow.exe" || { echo "FAIL: scp"; exit 1; }
 vmscp "$cli_acceptance" "taco@127.0.0.1:C:/taco/installer-test/acceptance.exe" || { echo "FAIL: scp"; exit 1; }
@@ -80,7 +83,7 @@ vmscp "$window_acceptance" "taco@127.0.0.1:C:/taco/installer-test/window-accepta
 fail=0
 run() { # name exe [env assignments in PowerShell syntax]
     echo "== $1"
-    vmssh "\$env:TACO_INSTALLER_EXE='C:\taco\installer-test\taco-installer.exe'; \$env:TACO_SETUP_EXE='C:\taco\installer-test\taco-setup.exe'; \$env:TACO_FEATURES='C:\taco\installer-test\features'; $3 cd C:\taco\installer-test; & C:\taco\installer-test\\${2}; if (\$LASTEXITCODE -ne 0) { exit 1 }" || { echo "FAIL: $1"; fail=1; }
+    vmssh "\$env:TACO_INSTALLER_EXE='C:\taco\installer-test\taco-installer.exe'; \$env:TACO_SETUP_EXE='C:\taco\installer-test\taco-setup.exe'; \$env:TACO_FEATURES='C:\taco\installer-test\features'; \$env:TACO_FAKE_ADB='C:\taco\installer-test\fake_adb.exe'; $3 cd C:\taco\installer-test; & C:\taco\installer-test\\${2}; if (\$LASTEXITCODE -ne 0) { exit 1 }" || { echo "FAIL: $1"; fail=1; }
 }
 if [ -z "$only" ] || [ "$only" = engine ]; then
     run "engine unit tests" engine-unit.exe ""

@@ -22,10 +22,10 @@ Feature: The editor is closed before it is switched, repaired or removed
     And the package "taco-editor" is installed at version "2.0.0"
 
   Scenario: Installing another package does not touch the editor
-    Given the feed also offers "agent-kilo" at version "1.0.0"
-    When I run "install --package agent-kilo"
+    Given the feed also offers "example-tool" at version "1.0.0"
+    When I run "install --package example-tool"
     Then the command succeeds
-    And the package "agent-kilo" is installed at version "1.0.0"
+    And the package "example-tool" is installed at version "1.0.0"
     And the package "taco-editor" is installed at version "1.0.0"
 
   Scenario: Removing the editor waits for it to close

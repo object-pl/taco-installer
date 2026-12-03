@@ -33,6 +33,8 @@ pub struct WindowWorld {
     pub platform: HeadlessPlatform,
     pub now: f64,
     pub children: Vec<Child>,
+    /// The stand-in adb of this scenario, when it has devices.
+    pub adb: Option<PathBuf>,
     renderer: Option<taco_render::Renderer>,
 }
 
@@ -60,6 +62,12 @@ impl World for WindowWorld {
             // The folder of the screenshots' machine starts empty.
             let _ = std::fs::remove_dir_all(dir.join("demo"));
         }
+        // Each scenario starts without devices and without agent entries of an earlier one.
+        let config = PathBuf::from(std::env::var_os("TACO_CONFIG_DIR").unwrap());
+        let _ = std::fs::remove_dir_all(std::path::Path::new(&std::env::var_os("FAKE_ADB_DIR").unwrap()));
+        let _ = std::fs::remove_dir_all(config.join("node"));
+        let _ = std::fs::remove_dir_all(config.join("agents"));
+        let _ = std::fs::remove_file(config.join("machine.toml"));
         let hw = HeadlessWindow { size: (1100, 780), ..HeadlessWindow::default() };
         Ok(WindowWorld {
             tmp,
@@ -74,6 +82,7 @@ impl World for WindowWorld {
             platform: HeadlessPlatform::default(),
             now: 0.0,
             children: Vec::new(),
+            adb: None,
             renderer: None,
         })
     }
@@ -159,6 +168,7 @@ impl WindowWorld {
             feed_url: Some(format!("{}/{{channel}}.json", self.server.base_url())),
             feed_key: Some(self.key.public_hex()),
             activate: false,
+            adb: Some(self.adb.clone().unwrap_or_else(|| self.tmp.path().join("no-adb"))),
             ..Options::default()
         }
     }

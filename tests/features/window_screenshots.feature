@@ -9,7 +9,7 @@ Feature: Screenshots of every screen
     And the editor workload is installed
     And the feed is replaced by one at version "1.1.0"
     And the feed gives "taco-editor" the release notes "https://example.com/releases/1.1.0"
-    And the feed also offers "agent-kilo" at version "0.4.0" depending on "taco-node"
+    And the feed also offers "example-tool" at version "0.4.0" depending on "taco-node"
     And the window is open
     When I wait until I see "Taco on this computer"
     And I press "Refresh the feed"
@@ -17,8 +17,8 @@ Feature: Screenshots of every screen
     And I take the screenshot "installed"
     And I select the tab "Available"
     And I take the screenshot "available"
-    And I press "Install agent-kilo"
-    And I wait until I see "agent-kilo 0.4.0"
+    And I press "Install example-tool"
+    And I wait until I see "example-tool 0.4.0"
     And I take the screenshot "modify-workloads"
     And I select the tab "Individual components"
     And I take the screenshot "modify-components"

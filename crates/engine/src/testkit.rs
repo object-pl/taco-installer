@@ -82,6 +82,8 @@ pub struct PackageSpec {
     pub entries: Option<Value>,
     /// The release notes address of the package.
     pub notes: Option<String>,
+    /// The archive is these bytes as they are (an APK), not a zip or tar.zst of `files`.
+    pub raw: Option<Vec<u8>>,
 }
 
 impl PackageSpec {
@@ -95,7 +97,42 @@ impl PackageSpec {
             wrong_sha256: false,
             entries: None,
             notes: None,
+            raw: None,
         }
+    }
+
+    /// `node-runtime`: a stand-in `node` (`node.exe`).
+    pub fn node_runtime(version: &str) -> PackageSpec {
+        let mut p = PackageSpec::new("node-runtime", version);
+        p.files.push(program(if cfg!(windows) { "node.exe" } else { "node" }, "node", version));
+        p
+    }
+
+    /// `agent-claude-code` or `agent-kilo`: the script the agent entry names, and the package it needs.
+    pub fn agent(id: &str, version: &str) -> PackageSpec {
+        let script = match id {
+            "agent-claude-code" => "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
+            "agent-kilo" => "node_modules/@kilocode/cli/bin/kilo",
+            other => panic!("no agent package {other}"),
+        };
+        let mut p = PackageSpec::new(id, version).depends(&["node-runtime"]);
+        p.files.push((script, format!("// {id} {version}\n").into_bytes(), false));
+        p
+    }
+
+    /// `rust-analyzer`: a stand-in program of that name.
+    pub fn rust_analyzer(version: &str) -> PackageSpec {
+        let mut p = PackageSpec::new("rust-analyzer", version);
+        let name = if cfg!(windows) { "rust-analyzer.exe" } else { "rust-analyzer" };
+        p.files.push(program(name, "rust-analyzer", version));
+        p
+    }
+
+    /// `taco-android`: an APK that is a text naming its signer, which the fake adb of the tests reads.
+    pub fn android(version: &str, signer: &str) -> PackageSpec {
+        let mut p = PackageSpec::new("taco-android", version).only_target("aarch64-linux-android");
+        p.raw = Some(format!("fake-apk signer={signer} version={version}\n").into_bytes());
+        p
     }
 
     /// The editor: `taco` or `taco.exe`. On Linux the program is a script that prints its version.
@@ -148,12 +185,24 @@ impl PackageSpec {
     }
 
     pub fn archive_name(&self) -> String {
-        let ext = if self.triple.contains("windows") { "zip" } else { "tar.zst" };
+        let ext = if self.raw.is_some() {
+            "apk"
+        } else if self.triple.contains("windows") {
+            "zip"
+        } else {
+            "tar.zst"
+        };
         format!("{}-{}-{}.{ext}", self.id, self.version, self.triple)
     }
 
     pub fn archive(&self) -> Vec<u8> {
-        if self.triple.contains("windows") { make_zip(&self.files) } else { make_tar_zst(&self.files) }
+        if let Some(raw) = &self.raw {
+            raw.clone()
+        } else if self.triple.contains("windows") {
+            make_zip(&self.files)
+        } else {
+            make_tar_zst(&self.files)
+        }
     }
 }
 

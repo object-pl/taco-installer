@@ -384,16 +384,16 @@ fn the_next_key_named_in_a_feed_is_trusted_afterwards() {
 fn export_lists_workloads_and_single_packages_and_the_config_sets_up_another_machine() {
     let env = Env::new();
     let mut spec = editor_feed("1.0.0", "2026-12-02T12:00:00Z");
-    spec.packages.push(PackageSpec::new("rust-analyzer", "1.0.0"));
-    spec.packages.push(PackageSpec::new("agent-kilo", "1.0.0").depends(&["node-runtime"]));
+    spec.packages.push(PackageSpec::rust_analyzer("1.0.0"));
+    spec.packages.push(PackageSpec::new("example-tool", "1.0.0").depends(&["node-runtime"]));
     spec.packages.push(PackageSpec::new("node-runtime", "1.0.0"));
     env.publish(&mut spec);
     let mut i = env.installer();
     let feed = i.fetch_feed().unwrap();
-    i.install(&feed, &["editor".into()], &["agent-kilo".into(), "rust-analyzer".into()]).unwrap();
+    i.install(&feed, &["editor".into()], &["example-tool".into(), "rust-analyzer".into()]).unwrap();
     let config = i.export_config();
     assert_eq!(config.workloads, ["editor"]);
-    assert_eq!(config.packages, ["agent-kilo", "rust-analyzer"], "dependencies and workload members are not listed");
+    assert_eq!(config.packages, ["example-tool", "rust-analyzer"], "dependencies and workload members are not listed");
 
     // Another machine, same config.
     let other = Env::new();

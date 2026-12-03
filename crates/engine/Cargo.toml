@@ -25,6 +25,8 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tar = { version = "0.4", default-features = false }
 ruzstd = "0.9"
+# Edits machine.toml and keeps what the user wrote: comments, order, other tables. MIT OR Apache-2.0.
+toml_edit = "0.25"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

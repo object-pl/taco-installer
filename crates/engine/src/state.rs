@@ -34,6 +34,9 @@ pub struct State {
     /// The installer's own package (`installer` block of the feed), in `installer/<version>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installer: Option<Installed>,
+    /// The server and model chosen for the Kilo agent. The key, when there is one, is only in `machine.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kilo: Option<crate::agents::KiloChoice>,
 }
 
 fn one() -> u32 {

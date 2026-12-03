@@ -3300,6 +3300,7 @@ dependencies = [
  "serde_json",
  "taco-installer-engine",
  "tempfile",
+ "toml_edit",
  "winreg 0.55.0",
 ]
 
@@ -3320,6 +3321,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "time",
+ "toml_edit",
  "ureq",
  "windows-sys 0.61.2",
  "winreg 0.55.0",
@@ -3610,6 +3612,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

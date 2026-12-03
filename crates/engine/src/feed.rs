@@ -98,6 +98,15 @@ pub struct Entry {
     /// needs the group of this device. `{config}` in it, and in `args`, is the settings folder of Taco.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when_exists: Option<String>,
+    /// Windows launcher only: put the program itself in `bin` (a hard link, or a copy across volumes) instead of a
+    /// `.cmd` shim. Programs that other programs start by name without an extension (a language server that the
+    /// editor starts as `rust-analyzer`) are found only as `.exe`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub direct: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +118,9 @@ pub enum EntryKind {
     Launcher,
     /// Start of the program at login: the HKCU `Run` key (Windows), a systemd user unit (Linux).
     Autostart,
+    /// An agent kind of the node: the `[agents.kinds.<name>]` entry of `machine.toml`, run by the node runtime of
+    /// the installer. `exe` is the agent's script, `args` follow it. See `agents`.
+    Agent,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
