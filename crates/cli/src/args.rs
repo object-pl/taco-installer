@@ -67,14 +67,7 @@ pub enum Command {
         #[arg(long, value_name = "FILE")]
         config: Option<PathBuf>,
         #[command(flatten)]
-        kilo: KiloArgs,
-        #[command(flatten)]
         taco: TacoArgs,
-    },
-    /// Change the server, model or key of the Kilo agent that is installed
-    Kilo {
-        #[command(flatten)]
-        kilo: KiloArgs,
     },
     /// Change the provider, endpoint, model or key of the Taco agent that is installed
     TacoAgent {
@@ -130,25 +123,6 @@ pub enum AndroidCommand {
     List,
 }
 
-/// What the Kilo agent needs: an OpenAI-compatible server and a model. A key is read from a variable or a file,
-/// never from the command line, so that it does not appear in a process list or a shell history.
-#[derive(Args, Default, Clone)]
-pub struct KiloArgs {
-    /// Base address of the OpenAI-compatible server, for example http://192.0.2.10:8000/v1
-    #[arg(long, value_name = "URL")]
-    pub kilo_url: Option<String>,
-    /// Model id the server knows
-    #[arg(long, value_name = "ID")]
-    pub kilo_model: Option<String>,
-    /// Name of an environment variable that holds the API key of the server (stored in machine.toml, in the
-    /// entry of the agent)
-    #[arg(long, value_name = "VAR", conflicts_with = "kilo_key_file")]
-    pub kilo_key_env: Option<String>,
-    /// File whose first line is the API key of the server (stored in machine.toml, in the entry of the agent)
-    #[arg(long, value_name = "FILE")]
-    pub kilo_key_file: Option<PathBuf>,
-}
-
 /// What Taco's own agent needs: a provider, an endpoint and a model. A key is read from a variable or a file, never
 /// from the command line.
 #[derive(Args, Default, Clone)]
@@ -186,7 +160,6 @@ pub fn options_without_saved(g: &Global) -> Options {
         installer_exe: std::env::current_exe().ok(),
         proxy: g.proxy.clone(),
         cancel: None,
-        kilo: None,
         taco_agent: None,
         adb: None,
     }

@@ -1,8 +1,8 @@
 @window
-Feature: Android devices and the Kilo agent in the window
+Feature: Android devices and the Taco agent in the window
   The Installed screen has a card for each device that adb sees, with the app version and a button to install
-  or update it. When Kilo is ticked on the Modify screen, the window asks for the server and the model before it
-  installs anything. adb is not bundled, so the window says where to get it when it is missing.
+  or update it. When the Taco agent is ticked on the Modify screen, the window asks for the provider, the server and the model
+  before it installs anything. adb is not bundled, so the window says where to get it when it is missing.
 
   Background:
     Given a signed stable feed with the editor workload at version "1.0.0"
@@ -48,36 +48,6 @@ Feature: Android devices and the Kilo agent in the window
     Then I see "https://developer.android.com/tools/releases/platform-tools"
     And the button "Open the download page of the Android platform-tools" is shown
     And the button "Check for Android devices again" is shown
-
-  Scenario: Kilo asks for a server and a model before anything is installed
-    Given the feed also offers the agents at version "0.5.0"
-    And the window is open
-    When I wait until I see "Feed of stable"
-    And I select the tab "Modify"
-    And I tick "agents"
-    Then I see "Kilo agent"
-    When I press "Install"
-    Then I see "Kilo needs a server and a model first"
-    And the package "node-runtime" is not installed
-    When I type "http://192.0.2.10:8000/v1" into "Kilo server address"
-    And I type "demo-model" into "Kilo model id"
-    And I press "Install"
-    And I wait until I see "Finished"
-    Then the package "agent-kilo" is installed at version "0.5.0"
-    And the node settings have the agent kind "kilo"
-
-  Scenario: Without Kilo ticked no server is asked for
-    Given the feed also offers the agents at version "0.5.0"
-    And the window is open
-    When I wait until I see "Feed of stable"
-    And I select the tab "Modify"
-    And I select the tab "Individual components"
-    And I tick "node-runtime"
-    Then I do not see "Kilo agent"
-    When I press "Install"
-    And I wait until I see "Finished"
-    Then the package "node-runtime" is installed at version "22.0.0"
-    And the node settings do not have the agent kind "kilo"
 
   Scenario: The Taco agent asks for a provider, an endpoint and a model before anything is installed
     Given the feed also offers the Taco agent at version "0.7.0"

@@ -7,33 +7,11 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use args::{AndroidCommand, Cli, Command, Global, KiloArgs, TacoArgs, options, options_without_saved};
+use args::{AndroidCommand, Cli, Command, Global, TacoArgs, options, options_without_saved};
 use clap::Parser;
 use taco_installer_engine::android::{self, AppResult, DeviceState};
 use taco_installer_engine::job::{self, Job, Outcome};
-use taco_installer_engine::{
-    Error, Event, Feed, InstallConfig, Installer, KiloChoice, TacoChoice, WINDOW_NAME, host_triple,
-};
-
-/// The server, model and key given on the command line. `Ok(None)` when none of them is given. The key is read
-/// from the variable or the file the options name, and is never printed.
-fn kilo_from_args(a: &KiloArgs) -> Result<Option<(Option<KiloChoice>, Option<String>)>> {
-    let key = match (&a.kilo_key_env, &a.kilo_key_file) {
-        (Some(var), _) => Some(std::env::var(var).with_context(|| format!("the variable {var} is not set"))?),
-        (None, Some(file)) => {
-            let text = std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
-            Some(text.lines().next().unwrap_or("").trim().to_string())
-        }
-        (None, None) => None,
-    }
-    .filter(|k| !k.is_empty());
-    let choice = match (&a.kilo_url, &a.kilo_model) {
-        (Some(url), Some(model)) => Some(KiloChoice::new(url, model)?),
-        (None, None) => None,
-        _ => bail!("--kilo-url and --kilo-model go together"),
-    };
-    Ok(if choice.is_none() && key.is_none() { None } else { Some((choice, key)) })
-}
+use taco_installer_engine::{Error, Event, Feed, InstallConfig, Installer, TacoChoice, WINDOW_NAME, host_triple};
 
 /// The key named by a variable or a file, never printed. The first line of a file, trimmed; empty is no key.
 fn read_key(env: &Option<String>, file: &Option<std::path::PathBuf>) -> Result<Option<String>> {
@@ -101,21 +79,6 @@ fn ask_taco() -> Option<TacoChoice> {
     let url = ask_line(url_question)?;
     let model = ask_line(model_question)?;
     match TacoChoice::new(&provider, &url, &model, None) {
-        Ok(c) => Some(c),
-        Err(e) => {
-            eprintln!("{e}");
-            None
-        }
-    }
-}
-
-/// Asks for the server and the model of Kilo at a terminal.
-fn ask_kilo() -> Option<KiloChoice> {
-    eprintln!("The Kilo agent talks to an OpenAI-compatible server (for example a vLLM or Ollama on your network).");
-    eprintln!("No key is asked for; give one with --kilo-key-env or --kilo-key-file if the server needs it.");
-    let url = ask_line("Address of the server (for example http://192.0.2.10:8000/v1): ")?;
-    let model = ask_line("Model id: ")?;
-    match KiloChoice::new(&url, &model) {
         Ok(c) => Some(c),
         Err(e) => {
             eprintln!("{e}");
@@ -228,11 +191,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let feed = installer.fetch_feed()?;
             print_available(&installer, &feed);
         }
-        Command::Install { workloads, packages, config, kilo, taco } => {
+        Command::Install { workloads, packages, config, taco } => {
             let (mut workloads, mut packages) = (workloads, packages);
             let mut opts = options_without_saved(g);
-            let mut kilo_choice = None;
-            let given = kilo_from_args(&kilo)?;
             let mut taco_choice = None;
             let taco_given = taco_from_args(&taco)?;
             if let Some(path) = config {
@@ -240,7 +201,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 let c = InstallConfig::parse(&text)?;
                 workloads.extend(c.workloads);
                 packages.extend(c.packages);
-                kilo_choice = c.kilo;
                 taco_choice = c.taco_agent;
                 if opts.channel.is_none() {
                     opts.channel = Some(c.channel);
@@ -252,14 +212,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut installer = Installer::open(taco_installer_engine::settings::with_saved(opts))?;
             let quiet = g.quiet;
             installer.set_reporter(Box::new(move |e| report(e, quiet)));
-            let key = given.as_ref().and_then(|(_, k)| k.clone());
-            let choice = given
-                .and_then(|(c, _)| c)
-                .or(kilo_choice)
-                .or_else(|| key.as_ref().and_then(|_| installer.kilo_choice()));
-            if let Some(c) = &choice {
-                installer.set_kilo(c.clone(), key.clone());
-            }
             let taco_key = taco_given.as_ref().and_then(|(_, k)| k.clone());
             let taco_now = taco_given
                 .and_then(|(c, _)| c)
@@ -271,16 +223,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let job = Job::Install { workloads, packages };
             let out = loop {
                 match run_job(g, &mut installer, None, &job) {
-                    Err(e)
-                        if matches!(e.downcast_ref::<Error>(), Some(Error::KiloNeeded))
-                            && at_terminal()
-                            && !g.quiet =>
-                    {
-                        match ask_kilo() {
-                            Some(c) => installer.set_kilo(c, key.clone()),
-                            None => return Err(e),
-                        }
-                    }
                     Err(e)
                         if matches!(e.downcast_ref::<Error>(), Some(Error::TacoNeeded))
                             && at_terminal()
@@ -295,12 +237,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
             };
             // An installed agent that this run did not touch gets the new server, model or key.
-            if let Some(c) = choice
-                && installer.state().packages.contains_key("agent-kilo")
-                && !out.changes.iter().any(|c| c.id == "agent-kilo")
-            {
-                installer.reconfigure_kilo(c, key)?;
-            }
             if let Some(c) = taco_now
                 && installer.state().packages.contains_key("taco-agent")
                 && !out.changes.iter().any(|c| c.id == "taco-agent")
@@ -364,19 +300,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
             std::fs::write(&file, c.to_json()).with_context(|| format!("write {}", file.display()))?;
             if !g.quiet {
                 println!("wrote {}", file.display());
-            }
-        }
-        Command::Kilo { kilo } => {
-            let Some((choice, key)) = kilo_from_args(&kilo)? else {
-                bail!("give --kilo-url and --kilo-model, or --kilo-key-env / --kilo-key-file");
-            };
-            let mut installer = open(g)?;
-            let choice = choice
-                .or_else(|| installer.kilo_choice())
-                .context("no server is set yet: give --kilo-url and --kilo-model")?;
-            installer.reconfigure_kilo(choice, key)?;
-            if !g.quiet {
-                println!("the Kilo agent now uses the server in the entries of machine.toml");
             }
         }
         Command::TacoAgent { taco } => {

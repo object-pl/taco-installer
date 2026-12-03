@@ -8,19 +8,15 @@
 //! Two files get the entry, because the editor reads `<config>/machine.toml` for the node it hosts itself and the
 //! node program reads `<config>/node/machine.toml`.
 //!
-//! The program of a kind is the `node` of the `node-runtime` package, and its first argument is the agent's script
-//! (`Entry::exe`, relative to the agent package), then `Entry::args`.
-//!
-//! Kilo (`name = "kilo"`) also needs the address of an OpenAI-compatible server and a model, which the user gives
-//! when installing ([`KiloChoice`]). They go into `<config>/agents/kilo/kilo.json`. An API key is stored only when
-//! the user gives one; it goes into the `env` table of the entry as `TACO_KILO_API_KEY` and nowhere else.
+//! The program of a kind is the agent's own binary (`Entry::exe`, relative to the agent package), started with the
+//! options of the choice and then `Entry::args`. The installer has no Node.js and installs no agent that needs it.
+//! The entries that older installers wrote for Kilo CLI are still removed by `remove` ([`LEGACY_KILO_KIND`]).
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
 use crate::error::{Error, IoContext, Result};
@@ -28,58 +24,9 @@ use crate::feed::Entry;
 use crate::paths::Layout;
 use crate::state::Applied;
 
-/// The package that holds `node`.
-pub const NODE_PACKAGE: &str = "node-runtime";
-/// The name of the Kilo agent kind and of the package suffix.
-pub const KILO_KIND: &str = "kilo";
-/// The package of the Kilo agent.
-pub const KILO_PACKAGE: &str = "agent-kilo";
-/// The environment variable of the entry that carries the key of the model server.
-pub const KILO_KEY_VAR: &str = "TACO_KILO_API_KEY";
-
-/// What the user chose for Kilo. Not secret, so it is kept in `state.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KiloChoice {
-    /// The base address of the OpenAI-compatible server, for example `http://192.0.2.10:8000/v1`.
-    pub base_url: String,
-    /// The model id the server knows.
-    pub model: String,
-}
-
-impl KiloChoice {
-    /// Checks and trims the input of the command line or the window.
-    pub fn new(base_url: &str, model: &str) -> Result<KiloChoice> {
-        let base_url = base_url.trim().to_string();
-        let model = model.trim().to_string();
-        let scheme_ok = base_url.starts_with("http://") || base_url.starts_with("https://");
-        if !scheme_ok || base_url.len() < 9 || base_url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(Error::Other(format!(
-                "the address of the model server must be a URL such as http://192.0.2.10:8000/v1, not {base_url:?}"
-            )));
-        }
-        if model.is_empty() || model.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(Error::Other("the model id must not be empty or hold spaces".into()));
-        }
-        Ok(KiloChoice { base_url, model })
-    }
-}
-
-/// The choice for Kilo as the front ends hand it over: the server and model, and a key if the user gave one. The
-/// key is secret, so `Debug` leaves it out.
-#[derive(Clone)]
-pub struct KiloSetup {
-    pub choice: KiloChoice,
-    pub key: Option<String>,
-}
-
-impl std::fmt::Debug for KiloSetup {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KiloSetup")
-            .field("choice", &self.choice)
-            .field("key", &self.key.as_ref().map(|_| "[REDACTED_SECRET]"))
-            .finish()
-    }
-}
+/// The agent kind that installers before 2026-12-03 wrote for Kilo CLI. Kilo is not installed any more; its entry
+/// and its `kilo.json` are still removed when an old install is modified or uninstalled.
+pub const LEGACY_KILO_KIND: &str = "kilo";
 
 /// The name of the Taco agent kind.
 pub const TACO_KIND: &str = "taco";
@@ -175,29 +122,14 @@ impl std::fmt::Debug for TacoSetup {
     }
 }
 
-/// What the entries of agents need from the installer: where the packages are, and what was chosen for Kilo and
-/// for Taco's agent.
+/// What the entries of agents need from the installer: where the packages are, and what was chosen for Taco's agent.
 #[derive(Debug, Clone, Default)]
 pub struct AgentContext {
     /// The folder of the current version of each installed package (including the ones this run switches to).
     pub packages: BTreeMap<String, PathBuf>,
-    pub kilo: Option<KiloChoice>,
-    /// A key given in this run. Without one, the key of the existing entry is kept.
-    pub kilo_key: Option<String>,
     pub taco: Option<TacoChoice>,
+    /// A key given in this run. Without one, the key of the existing entry is kept.
     pub taco_key: Option<String>,
-}
-
-fn node_program(ctx: &AgentContext) -> Result<PathBuf> {
-    let dir = ctx
-        .packages
-        .get(NODE_PACKAGE)
-        .ok_or_else(|| Error::Other(format!("an agent needs the {NODE_PACKAGE} package, which is not installed")))?;
-    let exe = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
-    if !exe.is_file() {
-        return Err(Error::Other(format!("{} is missing; repair {NODE_PACKAGE}", exe.display())));
-    }
-    Ok(exe)
 }
 
 /// The machine settings files that carry the entries.
@@ -214,67 +146,20 @@ fn text(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// Makes the `[agents.kinds.<name>]` entry in both files, and for Kilo its configuration file.
-/// `script` is the agent's script inside its package folder.
+/// Makes the `[agents.kinds.<name>]` entry in both files. `program` is the agent's binary inside its package folder.
 pub fn apply(
     layout: &Layout,
     ctx: &AgentContext,
     e: &Entry,
-    script: &Path,
+    program: &Path,
     warn: &dyn Fn(&str),
 ) -> Result<Vec<Applied>> {
     if e.name == TACO_KIND {
-        return apply_taco(layout, ctx, e, script, warn);
+        return apply_taco(layout, ctx, e, program, warn);
     }
-    let node = node_program(ctx)?;
-    let mut args = vec![text(script)];
-    args.extend(e.args.iter().map(|a| a.replace("{config}", &text(&layout.config_dir))));
-    let mut env: BTreeMap<String, String> = BTreeMap::new();
+    let args: Vec<String> = e.args.iter().map(|a| a.replace("{config}", &text(&layout.config_dir))).collect();
     let mut out = Vec::new();
-    let mut key = ctx.kilo_key.clone();
-    if e.name == KILO_KIND {
-        let choice = ctx.kilo.as_ref().ok_or(Error::KiloNeeded)?;
-        if key.is_none() {
-            key = existing_key(layout, &e.name);
-        }
-        let dir = agent_dir(layout, &e.name);
-        for sub in ["home", "xdg/config", "xdg/data", "xdg/cache", "xdg/state"] {
-            let p = dir.join(sub);
-            fs::create_dir_all(&p).ctx(|| format!("create {}", p.display()))?;
-        }
-        let config = dir.join("kilo.json");
-        write_atomic(&config, &kilo_json(choice, key.is_some()))?;
-        out.push(Applied { kind: "file".into(), location: text(&config), unit: None });
-        let var = |k: &str, v: String| (k.to_string(), v);
-        env.extend([
-            var("HOME", text(&dir.join("home"))),
-            var("XDG_CONFIG_HOME", text(&dir.join("xdg").join("config"))),
-            var("XDG_DATA_HOME", text(&dir.join("xdg").join("data"))),
-            var("XDG_CACHE_HOME", text(&dir.join("xdg").join("cache"))),
-            var("XDG_STATE_HOME", text(&dir.join("xdg").join("state"))),
-            var("KILO_CONFIG", text(&config)),
-        ]);
-        // Switches off what would send anything anywhere but to the model server, and keeps the user's own Kilo
-        // configuration (other providers, keys) out of the agent that Taco starts.
-        for k in [
-            "KILO_DISABLE_PROJECT_CONFIG",
-            "KILO_DISABLE_CLAUDE_CODE",
-            "KILO_DISABLE_EXTERNAL_SKILLS",
-            "KILO_DISABLE_SESSION_INGEST",
-            "KILO_DISABLE_MODELS_FETCH",
-            "KILO_DISABLE_AUTOUPDATE",
-            "KILO_DISABLE_SHARE",
-            "KILO_DISABLE_PRESENCE",
-            "KILO_DISABLE_CODEBASE_INDEXING",
-        ] {
-            env.insert(k.to_string(), "1".to_string());
-        }
-        env.insert("KILO_TELEMETRY_LEVEL".to_string(), "off".to_string());
-        if let Some(k) = &key {
-            env.insert(KILO_KEY_VAR.to_string(), k.clone());
-        }
-    }
-    write_kind_files(layout, &e.name, &text(&node), &args, &env, &mut out, warn)?;
+    write_kind_files(layout, &e.name, &text(program), &args, &BTreeMap::new(), &mut out, warn)?;
     Ok(out)
 }
 
@@ -334,34 +219,11 @@ pub fn remove(layout: &Layout, a: &Applied) -> Result<()> {
     let Some((file, table)) = a.location.rsplit_once('|') else { return Ok(()) };
     let Some(name) = table.strip_prefix("agents.kinds.") else { return Ok(()) };
     remove_kind(layout, Path::new(file), name)?;
-    if name == KILO_KIND {
+    if name == LEGACY_KILO_KIND {
         // The configuration is the installer's; the sessions and caches under the same folder are the user's.
         let _ = fs::remove_file(agent_dir(layout, name).join("kilo.json"));
     }
     Ok(())
-}
-
-fn kilo_json(choice: &KiloChoice, with_key: bool) -> String {
-    let api_key = if with_key { format!("{{env:{KILO_KEY_VAR}}}") } else { "none".to_string() };
-    let doc = json!({
-        "enabled_providers": ["local"],
-        "model": format!("local/{}", choice.model),
-        "small_model": format!("local/{}", choice.model),
-        "autoupdate": false,
-        "share": "disabled",
-        "provider": {
-            "local": {
-                "npm": "@ai-sdk/openai-compatible",
-                "name": "Local model",
-                "options": { "baseURL": choice.base_url, "apiKey": api_key },
-                "models": { choice.model.clone(): { "name": choice.model, "tool_call": true } }
-            }
-        },
-        "permission": { "edit": "ask", "bash": "ask" }
-    });
-    let mut s = serde_json::to_string_pretty(&doc).expect("json serializes");
-    s.push('\n');
-    s
 }
 
 fn write_atomic(path: &Path, content: &str) -> Result<()> {
@@ -398,10 +260,6 @@ fn is_ours(layout: &Layout, kind: &Item) -> bool {
     let packages = norm(&text(&layout.packages_dir()));
     let program = kind.get("program").and_then(Item::as_str).map(norm).unwrap_or_default();
     program.starts_with(&packages)
-}
-
-fn existing_key(layout: &Layout, name: &str) -> Option<String> {
-    existing_key_in(layout, name, &[KILO_KEY_VAR])
 }
 
 /// The key in the `env` of the installer's entry, under the first of `vars` that is there.
@@ -508,17 +366,15 @@ fn remove_kind(layout: &Layout, file: &Path, name: &str) -> Result<()> {
 
 /// The entries of an agent package that the installer declares itself (the feed does not need to).
 pub fn default_entry(id: &str) -> Option<Entry> {
-    let (name, script, args): (&str, &str, Vec<String>) = match id {
-        "agent-kilo" => ("kilo", "node_modules/@kilocode/cli/bin/kilo", vec!["acp".into()]),
-        "taco-agent" => (TACO_KIND, if cfg!(windows) { "taco-agent.exe" } else { "taco-agent" }, vec![]),
-        _ => return None,
-    };
+    if id != TACO_PACKAGE {
+        return None;
+    }
     Some(Entry {
         kind: crate::feed::EntryKind::Agent,
-        name: name.into(),
-        exe: script.into(),
+        name: TACO_KIND.into(),
+        exe: if cfg!(windows) { "taco-agent.exe" } else { "taco-agent" }.into(),
         title: None,
-        args,
+        args: Vec::new(),
         when_exists: None,
         direct: false,
     })
@@ -538,40 +394,41 @@ mod tests {
         }
     }
 
-    fn context(layout: &Layout) -> (AgentContext, PathBuf) {
-        let node_dir = layout.package_dir(NODE_PACKAGE, "1.0.0");
-        fs::create_dir_all(&node_dir).unwrap();
-        fs::write(node_dir.join(if cfg!(windows) { "node.exe" } else { "node" }), b"x").unwrap();
-        let agent_dir = layout.package_dir(KILO_PACKAGE, "1.0.0");
-        let script = agent_dir.join("node_modules/@kilocode/cli/bin/kilo");
-        fs::create_dir_all(script.parent().unwrap()).unwrap();
-        fs::write(&script, b"x").unwrap();
-        let ctx = AgentContext {
-            packages: BTreeMap::from([(NODE_PACKAGE.into(), node_dir)]),
-            kilo: Some(KiloChoice::new("http://192.0.2.10:8000/v1", "demo-model").unwrap()),
-            ..Default::default()
+    /// A generic agent package: one binary, no other package.
+    fn context(layout: &Layout) -> (AgentContext, PathBuf, Entry) {
+        let dir = layout.package_dir("agent-example", "1.0.0");
+        fs::create_dir_all(&dir).unwrap();
+        let program = dir.join(if cfg!(windows) { "example-agent.exe" } else { "example-agent" });
+        fs::write(&program, b"x").unwrap();
+        let entry = Entry {
+            kind: crate::feed::EntryKind::Agent,
+            name: "example".into(),
+            exe: program.file_name().unwrap().to_string_lossy().into_owned(),
+            title: None,
+            args: vec!["serve".into(), "--quiet".into()],
+            when_exists: None,
+            direct: false,
         };
-        (ctx, script)
+        (AgentContext::default(), program, entry)
     }
 
     #[test]
     fn the_entry_is_added_and_removed_and_the_rest_of_the_file_stays() {
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
-        let (ctx, script) = context(&layout);
+        let (ctx, program, entry) = context(&layout);
         let node = machine_files(&layout)[0].clone();
         fs::create_dir_all(node.parent().unwrap()).unwrap();
         let mine = "# my machine\nlabels = [\"build\"]\n\n[agents.repos]\ndemo = \"/home/me/demo\" # a repository\n\n[lsp]\nprograms = [\"rust-analyzer\"]\n";
         fs::write(&node, mine).unwrap();
-        let entry = default_entry("agent-kilo").unwrap();
-        let applied = apply(&layout, &ctx, &entry, &script, &|_| {}).unwrap();
-        assert_eq!(applied.len(), 3, "kilo.json and the entry in both files");
+        let applied = apply(&layout, &ctx, &entry, &program, &|_| {}).unwrap();
+        assert_eq!(applied.len(), 2, "the entry in both files");
         let written = fs::read_to_string(&node).unwrap();
         assert!(written.contains("# my machine") && written.contains("# a repository"), "{written}");
         let parsed: toml_edit::DocumentMut = written.parse().unwrap();
         assert_eq!(parsed["agents"]["repos"]["demo"].as_str(), Some("/home/me/demo"));
-        assert!(parsed["agents"]["kinds"]["kilo"]["program"].as_str().unwrap().contains("node"));
-        assert_eq!(parsed["agents"]["kinds"]["kilo"]["args"].as_array().unwrap().len(), 2);
+        assert_eq!(parsed["agents"]["kinds"]["example"]["program"].as_str().unwrap(), program.to_string_lossy());
+        assert_eq!(parsed["agents"]["kinds"]["example"]["args"].as_array().unwrap().len(), 2);
         for a in &applied {
             remove(&layout, a).unwrap();
         }
@@ -583,18 +440,17 @@ mod tests {
     fn an_entry_the_user_wrote_is_neither_replaced_nor_removed() {
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
-        let (ctx, script) = context(&layout);
+        let (ctx, program, entry) = context(&layout);
         let files = machine_files(&layout);
         fs::create_dir_all(files[0].parent().unwrap()).unwrap();
-        let mine = "[agents.kinds.kilo]\nprogram = \"/usr/bin/node\"\nargs = [\"/opt/acp.js\"]\n";
+        let mine = "[agents.kinds.example]\nprogram = \"/usr/bin/example\"\nargs = [\"/opt/acp.js\"]\n";
         fs::write(&files[0], mine).unwrap();
         let warned = std::cell::RefCell::new(Vec::new());
-        let entry = default_entry("agent-kilo").unwrap();
-        let applied = apply(&layout, &ctx, &entry, &script, &|m| warned.borrow_mut().push(m.to_string())).unwrap();
-        assert_eq!(applied.len(), 2, "kilo.json and the other file got the entry; this one did not");
+        let applied = apply(&layout, &ctx, &entry, &program, &|m| warned.borrow_mut().push(m.to_string())).unwrap();
+        assert_eq!(applied.len(), 1, "the other file got the entry; this one did not");
         assert_eq!(warned.borrow().len(), 1);
         assert_eq!(fs::read_to_string(&files[0]).unwrap(), mine);
-        remove_kind(&layout, &files[0], "kilo").unwrap();
+        remove_kind(&layout, &files[0], "example").unwrap();
         assert_eq!(fs::read_to_string(&files[0]).unwrap(), mine);
     }
 
@@ -602,42 +458,40 @@ mod tests {
     fn a_file_that_is_not_toml_is_left_alone() {
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
-        let (ctx, script) = context(&layout);
+        let (ctx, program, entry) = context(&layout);
         let files = machine_files(&layout);
         fs::create_dir_all(files[0].parent().unwrap()).unwrap();
         fs::write(&files[0], "this = is not = toml").unwrap();
-        let entry = default_entry("agent-kilo").unwrap();
-        assert!(apply(&layout, &ctx, &entry, &script, &|_| {}).is_err());
+        assert!(apply(&layout, &ctx, &entry, &program, &|_| {}).is_err());
         assert_eq!(fs::read_to_string(&files[0]).unwrap(), "this = is not = toml");
     }
 
     #[test]
-    fn kilo_needs_a_server_and_keeps_a_key_only_when_given() {
+    fn the_kilo_entry_of_an_older_installer_is_removed_without_the_feed_or_node() {
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
-        let (mut ctx, _) = context(&layout);
-        ctx.kilo = None;
-        let kilo_dir = layout.package_dir("agent-kilo", "1.0.0");
-        let script = kilo_dir.join("node_modules/@kilocode/cli/bin/kilo");
-        fs::create_dir_all(script.parent().unwrap()).unwrap();
-        fs::write(&script, b"x").unwrap();
-        let entry = default_entry("agent-kilo").unwrap();
-        assert!(apply(&layout, &ctx, &entry, &script, &|_| {}).is_err());
-        ctx.kilo = Some(KiloChoice::new("http://192.0.2.10:8000/v1", "demo-model").unwrap());
-        apply(&layout, &ctx, &entry, &script, &|_| {}).unwrap();
-        let machine = fs::read_to_string(&machine_files(&layout)[0]).unwrap();
-        assert!(machine.contains("KILO_CONFIG") && !machine.contains(KILO_KEY_VAR), "{machine}");
-        let config = fs::read_to_string(agent_dir(&layout, "kilo").join("kilo.json")).unwrap();
-        assert!(config.contains("http://192.0.2.10:8000/v1") && config.contains("\"apiKey\": \"none\""), "{config}");
-        // A key goes into the entry and is kept by a later run that does not repeat it.
-        ctx.kilo_key = Some("example-key".into());
-        apply(&layout, &ctx, &entry, &script, &|_| {}).unwrap();
-        assert!(fs::read_to_string(&machine_files(&layout)[0]).unwrap().contains("example-key"));
-        ctx.kilo_key = None;
-        apply(&layout, &ctx, &entry, &script, &|_| {}).unwrap();
-        assert!(fs::read_to_string(&machine_files(&layout)[0]).unwrap().contains("example-key"));
-        let config = fs::read_to_string(agent_dir(&layout, "kilo").join("kilo.json")).unwrap();
-        assert!(config.contains("{env:TACO_KILO_API_KEY}") && !config.contains("example-key"));
+        let files = machine_files(&layout);
+        // What an installer before 2026-12-03 wrote: a `node` in the package folder, Kilo's script, its environment.
+        let node = layout.package_dir("node-runtime", "1.0.0").join("node");
+        let old = format!(
+            "[agents.kinds.kilo]\nprogram = \"{}\"\nargs = [\"x\", \"acp\"]\n\n[agents.kinds.kilo.env]\nKILO_CONFIG = \"y\"\n\n[agents.kinds.mine]\nprogram = \"/usr/bin/mine\"\n",
+            node.display().to_string().replace('\\', "/")
+        );
+        for f in &files {
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, &old).unwrap();
+        }
+        let kilo_json = agent_dir(&layout, "kilo").join("kilo.json");
+        fs::create_dir_all(kilo_json.parent().unwrap()).unwrap();
+        fs::write(&kilo_json, "{}").unwrap();
+        for f in &files {
+            let record =
+                Applied { kind: "toml".into(), location: format!("{}|agents.kinds.kilo", f.display()), unit: None };
+            remove(&layout, &record).unwrap();
+            let left = fs::read_to_string(f).unwrap();
+            assert!(!left.contains("kilo") && left.contains("[agents.kinds.mine]"), "{left}");
+        }
+        assert!(!kilo_json.exists());
     }
 
     fn taco_context(layout: &Layout) -> (AgentContext, PathBuf) {
@@ -723,13 +577,5 @@ mod tests {
         assert!(TacoChoice::new("anthropic", "", "", None).is_ok(), "the agent has defaults for anthropic");
         assert!(TacoChoice::new("anthropic", "ftp://x", "", None).is_err());
         assert!(TacoChoice::new("openai", "http://192.0.2.10:8000/v1", "m", Some(0)).is_err());
-    }
-
-    #[test]
-    fn the_server_address_is_checked() {
-        assert!(KiloChoice::new("http://192.0.2.10:8000/v1", "m").is_ok());
-        assert!(KiloChoice::new("192.0.2.10:8000", "m").is_err());
-        assert!(KiloChoice::new("http://x y", "m").is_err());
-        assert!(KiloChoice::new("https://example.com/v1", "").is_err());
     }
 }

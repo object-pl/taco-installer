@@ -8,9 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use taco_installer_engine::android::{self, AppResult, DeviceInfo};
 use taco_installer_engine::job::{self, Job, Outcome};
-use taco_installer_engine::{
-    Error, Event, Feed, Installer, InstallerOffer, KiloChoice, Options, Plan, PlanItem, TacoChoice,
-};
+use taco_installer_engine::{Error, Event, Feed, Installer, InstallerOffer, Options, Plan, PlanItem, TacoChoice};
 
 /// One installed package, as the window shows it.
 #[derive(Debug, Clone)]
@@ -36,8 +34,6 @@ pub struct Snapshot {
     pub offer: Option<InstallerOffer>,
     /// Process ids of the running editor of this install.
     pub running_editor: Vec<u32>,
-    /// The server and model that were chosen for Kilo, when they were.
-    pub kilo: Option<KiloChoice>,
     /// The provider, endpoint and model chosen for Taco's agent, when they were.
     pub taco_agent: Option<TacoChoice>,
 }
@@ -177,7 +173,6 @@ fn refresh(opts: Options, replies: &Sender<Reply>) {
                 installer_version: None,
                 offer: None,
                 running_editor: Vec::new(),
-                kilo: None,
                 taco_agent: None,
             })));
             return;
@@ -221,7 +216,6 @@ fn refresh(opts: Options, replies: &Sender<Reply>) {
         installer_version: installer.installer_version(),
         offer,
         running_editor: installer.running_editor().iter().map(|r| r.pid).collect(),
-        kilo: installer.state().kilo.clone(),
         taco_agent: installer.state().taco_agent.clone(),
     };
     let _ = replies.send(Reply::Refreshed(Box::new(snapshot)));

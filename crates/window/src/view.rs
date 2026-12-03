@@ -791,45 +791,6 @@ fn modify(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
         lines.push(muted(cx, format!("Removes {id}")));
     }
 
-    // Kilo has no default server: when it is ticked, the address and the model are asked before anything starts.
-    let mut kilo_fields: Vec<Element> = Vec::new();
-    if vm.needs_kilo {
-        let config = vm
-            .snapshot
-            .as_ref()
-            .and_then(|s| taco_installer_engine::Layout::detect(Some(&s.root)).ok())
-            .map(|l| l.config_dir)
-            .unwrap_or_default();
-        let field = |cx: &mut Cx,
-                     id: &'static str,
-                     label: &str,
-                     placeholder: &str,
-                     state: &Entity<taco_ui::widgets::InputState>| {
-            div().row().items_center().gap(GAP).child(plain(cx, label)).child(
-                taco_ui::widgets::input(cx, Id::new(id), label, placeholder, state, InputHooks::default()).grow(1.0),
-            )
-        };
-        kilo_fields.push(plain(cx, "Kilo agent: it talks to an OpenAI-compatible server that you run."));
-        kilo_fields.push(field(cx, "kilo-url", "Kilo server address", "http://192.0.2.10:8000/v1", &app.kilo_url));
-        kilo_fields.push(field(cx, "kilo-model", "Kilo model id", "the model id the server knows", &app.kilo_model));
-        kilo_fields.push(field(
-            cx,
-            "kilo-key",
-            "Kilo API key (optional)",
-            "leave empty if the server needs none",
-            &app.kilo_key,
-        ));
-        kilo_fields.push(muted(
-            cx,
-            format!(
-                "The address and model are written to {}. A key is stored only in the [agents.kinds.kilo.env] entry of machine.toml in {} and {}, as plain text, and it is shown as typed here.",
-                config.join("agents").join("kilo").join("kilo.json").display(),
-                config.join("node").display(),
-                config.display()
-            ),
-        ));
-    }
-
     // Taco's agent: provider, endpoint and model are asked the same way before anything starts.
     let mut taco_fields: Vec<Element> = Vec::new();
     if vm.needs_taco {
@@ -916,23 +877,6 @@ fn modify(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
         if can_apply { ButtonKind::Primary } else { ButtonKind::Secondary },
         move |cx| {
             let root = a.typed_root(cx);
-            if a.with(cx, |m| m.needs_kilo()) {
-                let (url, model, key) = (
-                    cx.read(&a.kilo_url, |s| s.text.clone()),
-                    cx.read(&a.kilo_model, |s| s.text.clone()),
-                    cx.read(&a.kilo_key, |s| s.text.trim().to_string()),
-                );
-                match taco_installer_engine::KiloChoice::new(&url, &model) {
-                    Ok(choice) => {
-                        let key = (!key.is_empty()).then_some(key);
-                        a.with(cx, |m| m.set_kilo(taco_installer_engine::KiloSetup { choice, key }));
-                    }
-                    Err(e) => {
-                        a.with(cx, |m| m.say(format!("Kilo needs a server and a model first: {e}")));
-                        return;
-                    }
-                }
-            }
             if a.with(cx, |m| m.needs_taco()) {
                 let (provider, url, model, context, key) = (
                     cx.read(&a.taco_provider, |s| s.text.clone()),
@@ -984,7 +928,6 @@ fn modify(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
         .bg(t.panel)
         .border(t.line)
         .children(lines)
-        .children(kilo_fields)
         .children(taco_fields)
         .child(location)
         .child(buttons.mt(4.0))

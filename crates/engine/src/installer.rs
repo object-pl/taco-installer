@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use time::OffsetDateTime;
 
-use crate::agents::{self, AgentContext, KiloChoice, TacoChoice};
+use crate::agents::{self, AgentContext, TacoChoice};
 use crate::archive::{self, Format};
 use crate::config::InstallConfig;
 use crate::download::Http;
@@ -53,8 +53,6 @@ pub struct Options {
     pub proxy: Option<String>,
     /// Another thread sets this to stop the operation at the next chunk of a download or the next package.
     pub cancel: Option<Arc<AtomicBool>>,
-    /// The server and model for the Kilo agent (and a key), as the window or the command line collected them.
-    pub kilo: Option<agents::KiloSetup>,
     /// The provider, endpoint, model and key for Taco's agent.
     pub taco_agent: Option<agents::TacoSetup>,
     /// The adb program for the Android app; without it the installer looks for one (see `android::find_adb`).
@@ -73,7 +71,6 @@ impl Default for Options {
             installer_exe: None,
             proxy: None,
             cancel: None,
-            kilo: None,
             taco_agent: None,
             adb: None,
         }
@@ -227,9 +224,7 @@ pub struct Installer {
     http: Http,
     reporter: Reporter,
     lock: Option<File>,
-    /// What the user chose for Kilo in this run, and the key if one was given (never written to `state.json`).
-    kilo: Option<(KiloChoice, Option<String>)>,
-    /// The same for Taco's agent.
+    /// What the user chose for Taco's agent in this run, and the key if one was given (never written to `state.json`).
     taco: Option<(TacoChoice, Option<String>)>,
 }
 
@@ -243,9 +238,8 @@ impl Installer {
     pub fn with_layout(layout: Layout, opts: Options) -> Result<Installer> {
         let state = State::load(&layout.state_file())?;
         let http = Http::configured(opts.proxy.as_deref(), opts.cancel.clone())?;
-        let kilo = opts.kilo.as_ref().map(|k| (k.choice.clone(), k.key.clone().filter(|k| !k.is_empty())));
         let taco = opts.taco_agent.as_ref().map(|k| (k.choice.clone(), k.key.clone().filter(|k| !k.is_empty())));
-        Ok(Installer { layout, opts, state, http, reporter: Box::new(|_| {}), lock: None, kilo, taco })
+        Ok(Installer { layout, opts, state, http, reporter: Box::new(|_| {}), lock: None, taco })
     }
 
     pub fn set_reporter(&mut self, reporter: Reporter) {
@@ -327,7 +321,7 @@ impl Installer {
         Context { layout: &self.layout, activate: self.opts.activate, warn, agents }
     }
 
-    /// What the agent entries need to know about `state`: where the packages are, and the choice for Kilo.
+    /// What the agent entries need to know about `state`: where the packages are, and the choice for Taco's agent.
     fn agent_context_of(&self, state: &State) -> AgentContext {
         AgentContext {
             packages: state
@@ -335,8 +329,6 @@ impl Installer {
                 .iter()
                 .map(|(id, i)| (id.clone(), self.layout.package_dir(id, &i.current.version)))
                 .collect(),
-            kilo: self.kilo.as_ref().map(|(c, _)| c.clone()).or_else(|| state.kilo.clone()),
-            kilo_key: self.kilo.as_ref().and_then(|(_, k)| k.clone()),
             taco: self.taco.as_ref().map(|(c, _)| c.clone()).or_else(|| state.taco_agent.clone()),
             taco_key: self.taco.as_ref().and_then(|(_, k)| k.clone()),
         }
@@ -355,17 +347,6 @@ impl Installer {
             }
             None => crate::android::find_adb(),
         }
-    }
-
-    /// The server and model for the Kilo agent, with a key if the user gives one. Takes effect when `agent-kilo` is
-    /// installed or updated in this run, or through [`Installer::reconfigure_kilo`].
-    pub fn set_kilo(&mut self, choice: KiloChoice, key: Option<String>) {
-        self.kilo = Some((choice, key.filter(|k| !k.is_empty())));
-    }
-
-    /// Whether Kilo has a server and a model, from this run or from an earlier one.
-    pub fn kilo_choice(&self) -> Option<KiloChoice> {
-        self.kilo.as_ref().map(|(c, _)| c.clone()).or_else(|| self.state.kilo.clone())
     }
 
     /// The provider, endpoint and model for Taco's agent, with a key if the user gives one. Takes effect when
@@ -536,10 +517,7 @@ impl Installer {
         workloads: BTreeMap<String, Vec<String>>,
     ) -> Result<Vec<Change>> {
         self.lock()?;
-        // Kilo has no default server: ask before anything is downloaded.
-        if stage.iter().any(|p| p.id == "agent-kilo") && self.kilo_choice().is_none() {
-            return Err(Error::KiloNeeded);
-        }
+        // Taco's agent has no default server: ask before anything is downloaded.
         if stage.iter().any(|p| p.id == agents::TACO_PACKAGE) && self.taco_choice().is_none() {
             return Err(Error::TacoNeeded);
         }
@@ -658,9 +636,6 @@ impl Installer {
     ) -> Result<Vec<Change>> {
         let warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
         let mut next = self.state.clone();
-        if let Some((choice, _)) = &self.kilo {
-            next.kilo = Some(choice.clone());
-        }
         if let Some((choice, _)) = &self.taco {
             next.taco_agent = Some(choice.clone());
         }
@@ -713,31 +688,6 @@ impl Installer {
                 s.id.clone(),
                 Installed { current: record, previous, explicit: was_explicit || explicit.contains(&s.id) },
             );
-        }
-        // The agents point at the `node` of node-runtime. When that package moved to a new version and an agent did
-        // not, the agent entries are made again for the new path.
-        if staged.iter().any(|s| s.id == agents::NODE_PACKAGE) {
-            let ids: Vec<String> = next
-                .packages
-                .iter()
-                .filter(|(id, i)| {
-                    !staged.iter().any(|s| &s.id == *id)
-                        && i.current.entries.iter().any(|e| e.kind == feed::EntryKind::Agent)
-                })
-                .map(|(id, _)| id.clone())
-                .collect();
-            for id in ids {
-                let record = next.packages[&id].current.clone();
-                let dir = self.layout.package_dir(&id, &record.version);
-                match entries::apply(&self.ctx_with(&warn, &self.agent_context_of(&next)), &dir, &record.entries) {
-                    Ok(applied) => {
-                        if let Some(i) = next.packages.get_mut(&id) {
-                            i.current.applied = applied;
-                        }
-                    }
-                    Err(e) => warn(&format!("the agent entries of {id} were not updated: {e}")),
-                }
-            }
         }
         for id in explicit {
             if let Some(i) = next.packages.get_mut(id) {
@@ -1013,29 +963,6 @@ impl Installer {
         Ok(changes)
     }
 
-    /// Changes the server, model and key of the Kilo agent that is installed, and writes its entries again.
-    pub fn reconfigure_kilo(&mut self, choice: KiloChoice, key: Option<String>) -> Result<()> {
-        self.lock()?;
-        let inst = self
-            .state
-            .packages
-            .get(agents::KILO_PACKAGE)
-            .cloned()
-            .ok_or_else(|| Error::NotInstalled(agents::KILO_PACKAGE.to_string()))?;
-        self.set_kilo(choice.clone(), key);
-        let mut next = self.state.clone();
-        next.kilo = Some(choice);
-        let dir = self.layout.package_dir(agents::KILO_PACKAGE, &inst.current.version);
-        let warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
-        let applied =
-            entries::apply(&self.ctx_with(&warn, &self.agent_context_of(&next)), &dir, &inst.current.entries)?;
-        if let Some(i) = next.packages.get_mut(agents::KILO_PACKAGE) {
-            i.current.applied = applied;
-        }
-        self.state = next;
-        self.save()
-    }
-
     /// Changes the provider, endpoint, model and key of Taco's agent that is installed, and writes its entries again.
     pub fn reconfigure_taco(&mut self, choice: TacoChoice, key: Option<String>) -> Result<()> {
         self.lock()?;
@@ -1279,7 +1206,6 @@ impl Installer {
                 .filter(|(id, i)| i.explicit && !in_workload.contains(id))
                 .map(|(id, _)| id.clone())
                 .collect(),
-            kilo: self.state.kilo.clone(),
             taco_agent: self.state.taco_agent.clone(),
         }
     }

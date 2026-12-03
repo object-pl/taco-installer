@@ -7,9 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
 use taco_installer_engine::job::{Job, Outcome};
-use taco_installer_engine::{
-    Event, Feed, KiloChoice, KiloSetup, Options, Plan, PlanItem, Settings, TacoChoice, TacoSetup, host_triple,
-};
+use taco_installer_engine::{Event, Feed, Options, Plan, PlanItem, Settings, TacoChoice, TacoSetup, host_triple};
 use taco_ui::widgets::{InputState, TabsState};
 use taco_ui::{Cx, Entity};
 
@@ -144,10 +142,6 @@ pub struct App {
     pub modify_tabs: Entity<TabsState>,
     pub proxy: Entity<InputState>,
     pub root: Entity<InputState>,
-    /// The fields for Kilo: server address, model id and an optional key.
-    pub kilo_url: Entity<InputState>,
-    pub kilo_model: Entity<InputState>,
-    pub kilo_key: Entity<InputState>,
     /// The fields for Taco's agent: provider (openai or anthropic), endpoint, model id, context tokens and an optional key.
     pub taco_provider: Entity<InputState>,
     pub taco_endpoint: Entity<InputState>,
@@ -182,9 +176,7 @@ pub struct Model {
     pub messages: Vec<String>,
     /// Android devices, once adb was asked.
     pub android: Option<AndroidInfo>,
-    /// What the person typed for Kilo when they applied a change that installs it.
-    kilo: Option<KiloSetup>,
-    /// The same for Taco's agent.
+    /// What the person typed for Taco's agent when they applied a change that installs it.
     taco: Option<TacoSetup>,
     /// The label of the device that the progress screen is about, while an Android install runs.
     pub android_label: Option<String>,
@@ -207,9 +199,7 @@ pub struct Vm {
     pub settings: Settings,
     pub busy: bool,
     pub android: Option<AndroidInfo>,
-    /// The Modify screen would install Kilo and has no server for it yet: it shows the fields.
-    pub needs_kilo: bool,
-    /// The same for Taco's agent: the fields for provider, endpoint and model.
+    /// The Modify screen would install Taco's agent and has nothing for it yet: the fields for provider, endpoint and model.
     pub needs_taco: bool,
 }
 
@@ -220,7 +210,6 @@ pub struct SnapshotView {
     pub installed: Vec<Row>,
     pub installer_version: Option<String>,
     pub running_editor: Vec<u32>,
-    pub kilo: Option<KiloChoice>,
     pub taco_agent: Option<TacoChoice>,
 }
 
@@ -248,7 +237,6 @@ impl Model {
             messages: Vec::new(),
             relaunch: None,
             android: None,
-            kilo: None,
             taco: None,
             android_label: None,
         }
@@ -267,26 +255,10 @@ impl Model {
             o.proxy = self.settings.proxy.clone();
         }
         o.keep_downloads |= self.settings.keep_downloads;
-        if self.kilo.is_some() {
-            o.kilo = self.kilo.clone();
-        }
         if self.taco.is_some() {
             o.taco_agent = self.taco.clone();
         }
         o
-    }
-
-    /// Whether the ticks would install Kilo while no server and model are known for it.
-    pub fn needs_kilo(&self) -> bool {
-        self.selected.contains(taco_installer_engine::agents::KILO_PACKAGE)
-            && !self.is_installed(taco_installer_engine::agents::KILO_PACKAGE)
-            && self.snapshot.as_ref().is_none_or(|s| s.kilo.is_none())
-            && self.kilo.is_none()
-    }
-
-    /// Remembers what the person typed for Kilo; the next job passes it to the engine.
-    pub fn set_kilo(&mut self, setup: KiloSetup) {
-        self.kilo = Some(setup);
     }
 
     /// Whether the ticks would install Taco's agent while nothing is known about its provider, endpoint and model.
@@ -351,7 +323,6 @@ impl Model {
                 installed: s.installed.clone(),
                 installer_version: s.installer_version.clone(),
                 running_editor: s.running_editor.clone(),
-                kilo: s.kilo.clone(),
                 taco_agent: s.taco_agent.clone(),
             }),
             feed: self.feed.clone(),
@@ -364,7 +335,6 @@ impl Model {
             settings: self.settings.clone(),
             busy: self.busy > 0,
             android: self.android.clone(),
-            needs_kilo: self.needs_kilo(),
             needs_taco: self.needs_taco(),
         }
     }

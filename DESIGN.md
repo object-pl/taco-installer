@@ -27,8 +27,6 @@ A **package** is one thing with a version, built for one platform:
 | `taco-node` | the node: `taco-tray.exe` on Windows, `taco-node` as a systemd user service on Linux | Windows, Linux |
 | `taco-android` | the APK, installed on a tablet or phone over `adb` (USB or wireless debugging) | Android, from a desktop |
 | `rust-analyzer` | the language server (MIT or Apache-2.0); a launcher `rust-analyzer` on the `PATH` | Windows, Linux |
-| `node-runtime` | Node.js (MIT): `node` only, no npm; the agents that are npm packages run on it | Windows, Linux |
-| `agent-kilo` | `@kilocode/cli` (MIT), with the address of an OpenAI-compatible server asked during setup | Windows, Linux |
 | `taco-agent` | Taco's own coding agent (MIT, one program, built from `crates/taco-agent` of `taco-editor`), with provider, endpoint and model asked during setup | Windows, Linux |
 | module packs | `.taco` files of phase 11 (languages, modules with code) | wherever the module says |
 
@@ -40,41 +38,37 @@ change single packages on the "Individual components" tab:
   laptop).
 - **Rust**: `rust-analyzer`. After the install it looks for `cargo` (in the `PATH` and in `CARGO_HOME/bin`) and, when
   there is none, says how to get `rustup`. It does not install `rustup` or `cargo`.
-- **Agents**: `node-runtime`, `agent-kilo` and `taco-agent`; the user can untick Kilo on the
-  "Individual components" tab. The installer writes the `[agents.kinds.*]` entries of `machine.toml`, see
-  "Agents" below.
+- **Agents**: `taco-agent`. The installer writes the `[agents.kinds.taco]` entry of `machine.toml`, see
+  "Agents" below. Kilo CLI and the Node.js runtime were in this workload until 2026-12-03; Kilo was replaced by
+  `taco-agent`, and the installer and the feed carry no Node.js.
 - **Tablet or phone**: `taco-android`, installed from the desktop over `adb` on a device that is connected, see
   "The Android app" below. The installer then says to open the pairing screen of the editor, so that the device
   joins the group with its QR code.
 
-Packages declare their dependencies (`agent-kilo` needs `node-runtime`), and the installer resolves them.
+Packages declare their dependencies, and the installer resolves them.
 It never removes a package another installed package needs.
 
 ### Upstream packages
 
-`rust-analyzer`, `node-runtime` and `agent-kilo` are not written by Taco. The release workflow of
-`taco-editor` builds an archive of each for Windows x64 and Linux x64 from a pinned upstream artefact (the pins and
-their sha256 are in `release/upstream.json`, the npm packages are pinned by `package-lock.json`) and publishes it
+`rust-analyzer` is not written by Taco. The release workflow of
+`taco-editor` builds an archive of it for Windows x64 and Linux x64 from a pinned upstream artefact (the pin and
+its sha256 are in `release/upstream.json`) and publishes it
 with the other packages; the feed names that archive, so the installer downloads from the release of Taco and checks
 the checksum of the feed. Taco builds the archive and does not link to the upstream address, because the upstream
-formats are not the ones the installer reads (rust-analyzer ships `.gz` on Linux, Node.js `.tar.xz` with a wrapping
-folder) and because each archive carries its licences in `licenses/`. The npm packages are installed on the runner
-with `npm ci --ignore-scripts`, so no install script runs on the build machine either, and the archive holds
-`node_modules` as it came out. Nothing runs npm on the user's machine.
+format is not the one the installer reads (rust-analyzer ships `.gz` on Linux) and because the archive carries its
+licences in `licenses/`. Nothing is installed with npm, and nothing runs npm on the user's machine.
 
-The versions follow upstream (`rust-analyzer` is the number its `--version` prints, `node-runtime` the Node.js version, the
-agents the npm version), not the version of Taco. `docs/release.md` of `taco-editor` says how a pin is changed.
+The version follows upstream (`rust-analyzer` is the number its `--version` prints), not the version of Taco. `docs/release.md` of `taco-editor` says how a pin is changed.
 
 ### Agents
 
-The package `agent-kilo` depends on `node-runtime`. The entry is a system action of
-the fixed list (kind `agent`): the installer writes `[agents.kinds.kilo]`, with `program`
-set to the `node` of `node-runtime` and `args` starting with the script of the agent, into two files: `machine.toml`
+An agent package declares an entry, a system action of
+the fixed list (kind `agent`): the installer writes `[agents.kinds.<name>]`, with `program`
+set to the agent's binary and `args` from the entry (for `taco-agent` the options below), into two files: `machine.toml`
 of the node (`<settings folder>/node/machine.toml`) and `machine.toml` of the editor (`<settings folder>/machine.toml`).
 The file is edited with `toml_edit`, so comments, the order and every other table stay as the user wrote them. An
 entry that points outside the install folder was written by the user; it is neither replaced nor removed, and the
-installer says so. A file that is not valid TOML is not touched and the install fails with that message. An update
-of `node-runtime` writes the entries again for the new path. Removing an agent removes its entry, and a file that
+installer says so. A file that is not valid TOML is not touched and the install fails with that message. Removing an agent removes its entry, and a file that
 is empty afterwards. `[agents.repos]` is not written: a node hosts agents only when the user lists a repository.
 
 **Licence rule.** Taco, its release and its feed contain only code under a permissive licence (MIT, Apache-2.0, BSD, ISC
@@ -83,15 +77,14 @@ its adapter depends on packages under Anthropic's terms, so a user who wants it 
 `[agents.kinds.claude]` entry to `machine.toml` by hand, as `docs/agents.md` of `taco-editor` describes. The installer leaves
 such an entry alone (an entry outside the install folder is the user's).
 
-Kilo needs an OpenAI-compatible server. The window (Modify screen, fields that appear when Kilo is ticked) and the
-command line (`--kilo-url`, `--kilo-model`, asked at a terminal when missing) take its address and the model id. They
-are written to `<settings folder>/agents/kilo/kilo.json` together with the environment the entry needs (`HOME` and
-`XDG_*` below `agents/kilo`, `KILO_*` switches that stop telemetry, session upload, the model list and the update
-check). No key is stored unless the user gives one (`--kilo-key-env`, `--kilo-key-file`, or the key field of the
-window); it goes into the `env` table of the entry as `TACO_KILO_API_KEY`, which `kilo.json` refers to, and nowhere
-else; the window says in which files. `taco-installer kilo` changes the server, the model or the key later.
+**Old installs.** Before 2026-12-03 the Agents workload held `agent-kilo` and `node-runtime`. An install that still has them
+keeps working as a set of packages: `modify --remove agent-kilo` (which takes `node-runtime` with it, a dependency
+nothing else needs), `modify --remove node-runtime` after that, and `uninstall` remove the packages by what `state.json`
+recorded and need no feed entry for them. The recorded `[agents.kinds.kilo]` entries leave both `machine.toml` files
+(an entry that points outside the install folder stays) and so does `agents/kilo/kilo.json`; the sessions and caches
+under `agents/kilo` are the user's and stay. `tests/features/agents.feature` has the scenarios.
 
-`taco-agent` needs neither Node.js nor a configuration file. The entry's `program` is the binary of the package and its
+`taco-agent` needs neither Node.js nor a configuration file (no installer entry needs Node.js at all). The entry's `program` is the binary of the package and its
 `args` are `--endpoint`, `--model`, `--context-tokens` and, for the provider `anthropic`, `--provider anthropic`. The
 window and the command line (`--taco-provider`, `--taco-endpoint`, `--taco-model`, `--taco-context-tokens`) ask for
 them; the provider is `openai` unless told, and an `openai` endpoint and model have no default. A key (`--taco-key-env`,
@@ -163,7 +156,7 @@ belong to the release of their version.
   in the company vault. It never appears in a log.
 - `expires` stops an old feed from being replayed: the installer refuses an expired feed and a feed older
   than the newest one it has seen.
-- Packages that are not written by Taco (rust-analyzer, Node.js, agents from npm) are archives that the release
+- Packages that are not written by Taco (rust-analyzer) are archives that the release
   workflow built from pinned upstream artefacts; the feed names them like any other package, with the checksum of
   that archive (see "Upstream packages").
 - A package target may carry `entries`, the system entries it needs, from the fixed list `shortcut`, `launcher`,
@@ -247,21 +240,20 @@ program that an update started carries `TACO_INSTALLER_UPDATED` in its environme
   ```
   taco-installer list [--available]
   taco-installer install --workload editor --workload rust [--quiet]
-  taco-installer install --package agent-kilo
+  taco-installer install --package taco-agent --taco-endpoint http://192.0.2.10:8000/v1 --taco-model demo
   taco-installer update [--all | <package>]
-  taco-installer modify --remove agent-kilo
+  taco-installer modify --remove taco-agent
   taco-installer rollback <package>
   taco-installer repair
   taco-installer uninstall [--all] [--remove-settings]
   taco-installer export taco.installconfig
   taco-installer install --config taco.installconfig --quiet
-  taco-installer install --package agent-kilo --kilo-url http://192.0.2.10:8000/v1 --kilo-model demo
-  taco-installer kilo --kilo-key-file key.txt
+  taco-installer taco-agent --taco-key-file key.txt
   taco-installer android list
   taco-installer android install [--device <serial>] [--allow-uninstall]
   ```
 
-  `taco.installconfig` lists the workloads, the packages, the channel and the server and model of Kilo (never a key), like `.vsconfig`. One file sets
+  `taco.installconfig` lists the workloads, the packages, the channel and the provider, endpoint and model of the Taco agent (never a key), like `.vsconfig`. One file sets
   up every machine of a team the same way.
 
 ## Apple platforms
@@ -289,7 +281,7 @@ iPad gets the editor or only the browser client (phase 9 already runs in Safari)
 - **I2, the window.** The `taco-ui` window with the screens above, the bootstrappers, the "Apps and features"
   entry, the autostart, self-update, waiting for the editor to close, the Windows `PATH` entry and tests of
   activation. Done (see README).
-- **I3, the other packages.** rust-analyzer, Node.js and the two agents with their `machine.toml` entries;
+- **I3, the other packages.** rust-analyzer and the agents with their `machine.toml` entries (Kilo CLI and Node.js until 2026-12-03, then `taco-agent` only);
   `taco-android` over `adb`. Done (see README). What the installer does not do yet: it does not open the pairing
   screen of the editor (it says to open it), and it does not check that an agent answers.
 - **I4, modules.** `.taco` files from phase 11 of Taco, once that phase has its format; the

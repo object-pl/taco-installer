@@ -343,20 +343,11 @@ step!(design_system, |w, _a| {
     assert!(families.iter().any(|f| f.starts_with("Phosphor")), "no Phosphor icons: {families:?}");
 });
 
-// ---- Packages: the Android devices and the Kilo fields ----
+// ---- Packages: the Android devices and Taco's agent fields ----
 
 step!(feed_offers_android, |w, a| {
     let p = PackageSpec::android(&a[0], &a[1]);
     w.republish(|s| s.packages.push(p));
-});
-
-step!(feed_offers_agents, |w, a| {
-    let version = a[0].to_string();
-    w.republish(|s| {
-        s.packages.push(PackageSpec::node_runtime("22.0.0"));
-        s.packages.push(PackageSpec::agent("agent-kilo", &version));
-        s.workloads.push(("agents".into(), vec!["node-runtime".into(), "agent-kilo".into()]));
-    });
 });
 
 step!(feed_offers_taco_agent, |w, a| {
@@ -418,12 +409,6 @@ step!(device_has_no_app, |_w, a| {
     assert!(!fake_adb_dir().join(format!("{}.app", &a[0])).exists(), "the app is on {}", &a[0]);
 });
 
-step!(node_settings_have_kind, |w, a| {
-    let path = w.config_dir().join("node").join("machine.toml");
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    assert!(text.contains(&format!("[agents.kinds.{}]", &a[0])), "{} says:\n{text}", path.display());
-});
-
 step!(node_settings_have_taco_kind, |w, a| {
     let path = w.config_dir().join("node").join("machine.toml");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -442,12 +427,6 @@ step!(node_settings_have_taco_kind, |w, a| {
     );
 });
 
-step!(node_settings_lack_kind, |w, a| {
-    let path = w.config_dir().join("node").join("machine.toml");
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    assert!(!text.contains(&format!("[agents.kinds.{}]", &a[0])), "{} says:\n{text}", path.display());
-});
-
 pub fn collection() -> Collection<WindowWorld> {
     let mut c = Collection::new();
     let both: Vec<(String, Run)> = vec![
@@ -461,7 +440,6 @@ pub fn collection() -> Collection<WindowWorld> {
         (format!(r#"^the feed also offers the big package {Q}, which downloads slowly$"#), feed_big_package),
         (format!(r#"^the checksum of {Q} in the feed is wrong$"#), feed_wrong_checksum),
         (format!(r#"^the feed also offers the Android app at version {Q} signed by {Q}$"#), feed_offers_android),
-        (format!(r#"^the feed also offers the agents at version {Q}$"#), feed_offers_agents),
         (format!(r#"^the feed also offers the Taco agent at version {Q}$"#), feed_offers_taco_agent),
         (format!(r#"^a fake adb sees the device {Q} in the state {Q} named {Q}$"#), fake_adb_with_device),
         (format!(r#"^the device {Q} has the app {Q} signed by {Q}$"#), device_has_app),
@@ -497,12 +475,10 @@ pub fn collection() -> Collection<WindowWorld> {
         (format!(r#"^the package {Q} is installed under {Q}$"#), installed_under),
         (format!(r#"^the device {Q} has the app version {Q} signed by {Q}$"#), device_has_version),
         (format!(r#"^the device {Q} has no app$"#), device_has_no_app),
-        (format!(r#"^the node settings have the agent kind {Q}$"#), node_settings_have_kind),
         (
             format!(r#"^the node settings have the Taco agent kind with the arguments {Q}$"#),
             node_settings_have_taco_kind,
         ),
-        (format!(r#"^the node settings do not have the agent kind {Q}$"#), node_settings_lack_kind),
         (format!(r#"^the file {Q} of {Q} {Q} is the original$"#), file_is_original),
         (r#"^the accessibility audit is clean$"#.into(), audit_clean),
         (format!(r#"^the saved settings have the (channel|proxy) {Q}$"#), settings_have),
