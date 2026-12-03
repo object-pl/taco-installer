@@ -48,6 +48,11 @@ pub fn new_shell(options: Options) -> Window {
         kilo_url: cx.new_entity(InputState::new("")),
         kilo_model: cx.new_entity(InputState::new("")),
         kilo_key: cx.new_entity(InputState::new("")),
+        taco_provider: cx.new_entity(InputState::new("openai")),
+        taco_endpoint: cx.new_entity(InputState::new("")),
+        taco_model: cx.new_entity(InputState::new("")),
+        taco_context: cx.new_entity(InputState::new("")),
+        taco_key: cx.new_entity(InputState::new("")),
         scroll: std::array::from_fn(|_| cx.new_entity(Scroll::default())),
     };
     let ui = Ui::new(cx, default_keymap(), TITLE);

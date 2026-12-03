@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
 use taco_installer_engine::job::{Job, Outcome};
-use taco_installer_engine::{Event, Feed, KiloChoice, KiloSetup, Options, Plan, PlanItem, Settings, host_triple};
+use taco_installer_engine::{
+    Event, Feed, KiloChoice, KiloSetup, Options, Plan, PlanItem, Settings, TacoChoice, TacoSetup, host_triple,
+};
 use taco_ui::widgets::{InputState, TabsState};
 use taco_ui::{Cx, Entity};
 
@@ -146,6 +148,12 @@ pub struct App {
     pub kilo_url: Entity<InputState>,
     pub kilo_model: Entity<InputState>,
     pub kilo_key: Entity<InputState>,
+    /// The fields for Taco's agent: provider (openai or anthropic), endpoint, model id, context tokens and an optional key.
+    pub taco_provider: Entity<InputState>,
+    pub taco_endpoint: Entity<InputState>,
+    pub taco_model: Entity<InputState>,
+    pub taco_context: Entity<InputState>,
+    pub taco_key: Entity<InputState>,
     pub scroll: [Entity<taco_ui::widgets::Scroll>; 5],
 }
 
@@ -176,6 +184,8 @@ pub struct Model {
     pub android: Option<AndroidInfo>,
     /// What the person typed for Kilo when they applied a change that installs it.
     kilo: Option<KiloSetup>,
+    /// The same for Taco's agent.
+    taco: Option<TacoSetup>,
     /// The label of the device that the progress screen is about, while an Android install runs.
     pub android_label: Option<String>,
     /// Set by the window program when it has to close for an update of the installer.
@@ -199,6 +209,8 @@ pub struct Vm {
     pub android: Option<AndroidInfo>,
     /// The Modify screen would install Kilo and has no server for it yet: it shows the fields.
     pub needs_kilo: bool,
+    /// The same for Taco's agent: the fields for provider, endpoint and model.
+    pub needs_taco: bool,
 }
 
 #[derive(Clone)]
@@ -209,6 +221,7 @@ pub struct SnapshotView {
     pub installer_version: Option<String>,
     pub running_editor: Vec<u32>,
     pub kilo: Option<KiloChoice>,
+    pub taco_agent: Option<TacoChoice>,
 }
 
 impl Model {
@@ -236,6 +249,7 @@ impl Model {
             relaunch: None,
             android: None,
             kilo: None,
+            taco: None,
             android_label: None,
         }
     }
@@ -256,6 +270,9 @@ impl Model {
         if self.kilo.is_some() {
             o.kilo = self.kilo.clone();
         }
+        if self.taco.is_some() {
+            o.taco_agent = self.taco.clone();
+        }
         o
     }
 
@@ -270,6 +287,19 @@ impl Model {
     /// Remembers what the person typed for Kilo; the next job passes it to the engine.
     pub fn set_kilo(&mut self, setup: KiloSetup) {
         self.kilo = Some(setup);
+    }
+
+    /// Whether the ticks would install Taco's agent while nothing is known about its provider, endpoint and model.
+    pub fn needs_taco(&self) -> bool {
+        self.selected.contains(taco_installer_engine::agents::TACO_PACKAGE)
+            && !self.is_installed(taco_installer_engine::agents::TACO_PACKAGE)
+            && self.snapshot.as_ref().is_none_or(|s| s.taco_agent.is_none())
+            && self.taco.is_none()
+    }
+
+    /// Remembers what the person typed for Taco's agent; the next job passes it to the engine.
+    pub fn set_taco(&mut self, setup: TacoSetup) {
+        self.taco = Some(setup);
     }
 
     /// Asks adb again which devices are connected.
@@ -322,6 +352,7 @@ impl Model {
                 installer_version: s.installer_version.clone(),
                 running_editor: s.running_editor.clone(),
                 kilo: s.kilo.clone(),
+                taco_agent: s.taco_agent.clone(),
             }),
             feed: self.feed.clone(),
             selected: self.selected.clone(),
@@ -334,6 +365,7 @@ impl Model {
             busy: self.busy > 0,
             android: self.android.clone(),
             needs_kilo: self.needs_kilo(),
+            needs_taco: self.needs_taco(),
         }
     }
 

@@ -36,7 +36,7 @@ pub const DEFAULT_CHANNEL: &str = match option_env!("TACO_DEFAULT_CHANNEL") {
     None => "stable",
 };
 
-pub use agents::{KiloChoice, KiloSetup};
+pub use agents::{KiloChoice, KiloSetup, TacoChoice, TacoSetup};
 pub use config::InstallConfig;
 pub use error::{Error, Result};
 pub use feed::{Feed, Package, Workload, host_triple};

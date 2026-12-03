@@ -359,6 +359,14 @@ step!(feed_offers_agents, |w, a| {
     });
 });
 
+step!(feed_offers_taco_agent, |w, a| {
+    let version = a[0].to_string();
+    w.republish(|s| {
+        s.packages.push(PackageSpec::taco_agent(&version));
+        s.workloads.push(("agents".into(), vec!["taco-agent".into()]));
+    });
+});
+
 /// The stand-in adb of `crates/cli/examples/fake_adb.rs`, built when it is not there.
 fn fake_adb_exe() -> std::path::PathBuf {
     if let Some(p) = std::env::var_os("TACO_FAKE_ADB") {
@@ -416,6 +424,24 @@ step!(node_settings_have_kind, |w, a| {
     assert!(text.contains(&format!("[agents.kinds.{}]", &a[0])), "{} says:\n{text}", path.display());
 });
 
+step!(node_settings_have_taco_kind, |w, a| {
+    let path = w.config_dir().join("node").join("machine.toml");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        text.contains("[agents.kinds.taco]"),
+        "{} says:
+{text}",
+        path.display()
+    );
+    let args: Vec<String> = a[0].split(' ').map(|s| format!("\"{s}\"")).collect();
+    assert!(
+        text.contains(&format!("args = [{}]", args.join(", "))),
+        "{} says:
+{text}",
+        path.display()
+    );
+});
+
 step!(node_settings_lack_kind, |w, a| {
     let path = w.config_dir().join("node").join("machine.toml");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -436,6 +462,7 @@ pub fn collection() -> Collection<WindowWorld> {
         (format!(r#"^the checksum of {Q} in the feed is wrong$"#), feed_wrong_checksum),
         (format!(r#"^the feed also offers the Android app at version {Q} signed by {Q}$"#), feed_offers_android),
         (format!(r#"^the feed also offers the agents at version {Q}$"#), feed_offers_agents),
+        (format!(r#"^the feed also offers the Taco agent at version {Q}$"#), feed_offers_taco_agent),
         (format!(r#"^a fake adb sees the device {Q} in the state {Q} named {Q}$"#), fake_adb_with_device),
         (format!(r#"^the device {Q} has the app {Q} signed by {Q}$"#), device_has_app),
         (r#"^the editor workload is installed$"#.into(), workload_installed),
@@ -471,6 +498,10 @@ pub fn collection() -> Collection<WindowWorld> {
         (format!(r#"^the device {Q} has the app version {Q} signed by {Q}$"#), device_has_version),
         (format!(r#"^the device {Q} has no app$"#), device_has_no_app),
         (format!(r#"^the node settings have the agent kind {Q}$"#), node_settings_have_kind),
+        (
+            format!(r#"^the node settings have the Taco agent kind with the arguments {Q}$"#),
+            node_settings_have_taco_kind,
+        ),
         (format!(r#"^the node settings do not have the agent kind {Q}$"#), node_settings_lack_kind),
         (format!(r#"^the file {Q} of {Q} {Q} is the original$"#), file_is_original),
         (r#"^the accessibility audit is clean$"#.into(), audit_clean),

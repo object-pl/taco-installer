@@ -81,7 +81,102 @@ impl std::fmt::Debug for KiloSetup {
     }
 }
 
-/// What the entries of agents need from the installer: where the packages are, and what was chosen for Kilo.
+/// The name of the Taco agent kind.
+pub const TACO_KIND: &str = "taco";
+/// The package of Taco's own agent, `taco-agent`. It is one program: no Node.js, no configuration file.
+pub const TACO_PACKAGE: &str = "taco-agent";
+/// The environment variable of the entry that carries the key for `provider = openai`.
+pub const TACO_KEY_VAR: &str = "TACO_AGENT_KEY";
+/// The one that carries the key for `provider = anthropic`.
+pub const ANTHROPIC_KEY_VAR: &str = "ANTHROPIC_API_KEY";
+
+/// What the user chose for Taco's agent. Not secret, so it is kept in `state.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TacoChoice {
+    /// `openai` (any OpenAI-compatible server with tool calling) or `anthropic`.
+    pub provider: String,
+    /// The base address of the server. Empty for `anthropic`, which then uses the agent's own default.
+    pub endpoint: String,
+    /// The model id. Empty for `anthropic`, which then uses the agent's own default.
+    pub model: String,
+    /// The size of the model's window in tokens; `None` leaves the agent's default (32768).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u32>,
+}
+
+impl TacoChoice {
+    /// Checks and trims the input of the command line or the window. An empty `provider` means `openai`.
+    pub fn new(provider: &str, endpoint: &str, model: &str, context_tokens: Option<u32>) -> Result<TacoChoice> {
+        let provider = match provider.trim().to_ascii_lowercase().as_str() {
+            "" | "openai" => "openai",
+            "anthropic" => "anthropic",
+            other => {
+                return Err(Error::Other(format!("the provider must be openai or anthropic, not {other:?}")));
+            }
+        };
+        let endpoint = endpoint.trim().to_string();
+        let model = model.trim().to_string();
+        if provider == "openai" || !endpoint.is_empty() {
+            let scheme_ok = endpoint.starts_with("http://") || endpoint.starts_with("https://");
+            if !scheme_ok || endpoint.len() < 9 || endpoint.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(Error::Other(format!(
+                    "the address of the model server must be a URL such as http://192.0.2.10:8000/v1, not {endpoint:?}"
+                )));
+            }
+        }
+        let model_bad = model.chars().any(|c| c.is_whitespace() || c.is_control());
+        if (provider == "openai" && model.is_empty()) || model_bad {
+            return Err(Error::Other("the model id must not be empty or hold spaces".into()));
+        }
+        if context_tokens == Some(0) {
+            return Err(Error::Other("the context size must be a positive number of tokens".into()));
+        }
+        Ok(TacoChoice { provider: provider.into(), endpoint, model, context_tokens })
+    }
+
+    /// The environment variable that holds the key for this provider.
+    pub fn key_var(&self) -> &'static str {
+        if self.provider == "anthropic" { ANTHROPIC_KEY_VAR } else { TACO_KEY_VAR }
+    }
+
+    /// The `args` of the entry.
+    fn args(&self) -> Vec<String> {
+        let mut a = Vec::new();
+        if self.provider == "anthropic" {
+            a.extend(["--provider".to_string(), "anthropic".to_string()]);
+        }
+        if !self.endpoint.is_empty() {
+            a.extend(["--endpoint".to_string(), self.endpoint.clone()]);
+        }
+        if !self.model.is_empty() {
+            a.extend(["--model".to_string(), self.model.clone()]);
+        }
+        if let Some(n) = self.context_tokens {
+            a.extend(["--context-tokens".to_string(), n.to_string()]);
+        }
+        a
+    }
+}
+
+/// The choice for Taco's agent as the front ends hand it over, with a key if the user gave one. `Debug` leaves the
+/// key out.
+#[derive(Clone)]
+pub struct TacoSetup {
+    pub choice: TacoChoice,
+    pub key: Option<String>,
+}
+
+impl std::fmt::Debug for TacoSetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TacoSetup")
+            .field("choice", &self.choice)
+            .field("key", &self.key.as_ref().map(|_| "[REDACTED_SECRET]"))
+            .finish()
+    }
+}
+
+/// What the entries of agents need from the installer: where the packages are, and what was chosen for Kilo and
+/// for Taco's agent.
 #[derive(Debug, Clone, Default)]
 pub struct AgentContext {
     /// The folder of the current version of each installed package (including the ones this run switches to).
@@ -89,6 +184,8 @@ pub struct AgentContext {
     pub kilo: Option<KiloChoice>,
     /// A key given in this run. Without one, the key of the existing entry is kept.
     pub kilo_key: Option<String>,
+    pub taco: Option<TacoChoice>,
+    pub taco_key: Option<String>,
 }
 
 fn node_program(ctx: &AgentContext) -> Result<PathBuf> {
@@ -126,6 +223,9 @@ pub fn apply(
     script: &Path,
     warn: &dyn Fn(&str),
 ) -> Result<Vec<Applied>> {
+    if e.name == TACO_KIND {
+        return apply_taco(layout, ctx, e, script, warn);
+    }
     let node = node_program(ctx)?;
     let mut args = vec![text(script)];
     args.extend(e.args.iter().map(|a| a.replace("{config}", &text(&layout.config_dir))));
@@ -174,21 +274,58 @@ pub fn apply(
             env.insert(KILO_KEY_VAR.to_string(), k.clone());
         }
     }
+    write_kind_files(layout, &e.name, &text(&node), &args, &env, &mut out, warn)?;
+    Ok(out)
+}
+
+/// Writes the entry into both machine files, and records it in `out`.
+fn write_kind_files(
+    layout: &Layout,
+    name: &str,
+    program: &str,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+    out: &mut Vec<Applied>,
+    warn: &dyn Fn(&str),
+) -> Result<()> {
     for file in machine_files(layout) {
-        match set_kind(layout, &file, &e.name, &text(&node), &args, &env) {
+        match set_kind(layout, &file, name, program, args, env) {
             Ok(true) => out.push(Applied {
                 kind: "toml".into(),
-                location: format!("{}|agents.kinds.{}", file.display(), e.name),
+                location: format!("{}|agents.kinds.{}", file.display(), name),
                 unit: None,
             }),
             Ok(false) => warn(&format!(
                 "{} has an [agents.kinds.{}] entry that is not the installer's; it stays as it is",
                 file.display(),
-                e.name
+                name
             )),
             Err(err) => return Err(err),
         }
     }
+    Ok(())
+}
+
+/// `taco-agent`: the program is the package's binary, started with the options of the choice. A key given now, or
+/// the one of the entry that is there already, goes into `env` and nowhere else.
+fn apply_taco(
+    layout: &Layout,
+    ctx: &AgentContext,
+    e: &Entry,
+    program: &Path,
+    warn: &dyn Fn(&str),
+) -> Result<Vec<Applied>> {
+    let choice = ctx.taco.as_ref().ok_or(Error::TacoNeeded)?;
+    let var = choice.key_var();
+    let key = ctx.taco_key.clone().or_else(|| existing_key_in(layout, &e.name, &[var]));
+    let mut args = choice.args();
+    args.extend(e.args.iter().map(|a| a.replace("{config}", &text(&layout.config_dir))));
+    let mut env = BTreeMap::new();
+    if let Some(k) = key {
+        env.insert(var.to_string(), k);
+    }
+    let mut out = Vec::new();
+    write_kind_files(layout, &e.name, &text(program), &args, &env, &mut out, warn)?;
     Ok(out)
 }
 
@@ -264,14 +401,21 @@ fn is_ours(layout: &Layout, kind: &Item) -> bool {
 }
 
 fn existing_key(layout: &Layout, name: &str) -> Option<String> {
+    existing_key_in(layout, name, &[KILO_KEY_VAR])
+}
+
+/// The key in the `env` of the installer's entry, under the first of `vars` that is there.
+fn existing_key_in(layout: &Layout, name: &str, vars: &[&str]) -> Option<String> {
     for file in machine_files(layout) {
         let Ok(doc) = read_document(&file) else { continue };
         let Some(kind) = doc.get("agents").and_then(|a| a.get("kinds")).and_then(|k| k.get(name)) else { continue };
         if !is_ours(layout, kind) {
             continue;
         }
-        if let Some(k) = kind.get("env").and_then(|e| e.get(KILO_KEY_VAR)).and_then(Item::as_str) {
-            return Some(k.to_string());
+        for var in vars {
+            if let Some(k) = kind.get("env").and_then(|e| e.get(var)).and_then(Item::as_str) {
+                return Some(k.to_string());
+            }
         }
     }
     None
@@ -366,6 +510,7 @@ fn remove_kind(layout: &Layout, file: &Path, name: &str) -> Result<()> {
 pub fn default_entry(id: &str) -> Option<Entry> {
     let (name, script, args): (&str, &str, Vec<String>) = match id {
         "agent-kilo" => ("kilo", "node_modules/@kilocode/cli/bin/kilo", vec!["acp".into()]),
+        "taco-agent" => (TACO_KIND, if cfg!(windows) { "taco-agent.exe" } else { "taco-agent" }, vec![]),
         _ => return None,
     };
     Some(Entry {
@@ -493,6 +638,91 @@ mod tests {
         assert!(fs::read_to_string(&machine_files(&layout)[0]).unwrap().contains("example-key"));
         let config = fs::read_to_string(agent_dir(&layout, "kilo").join("kilo.json")).unwrap();
         assert!(config.contains("{env:TACO_KILO_API_KEY}") && !config.contains("example-key"));
+    }
+
+    fn taco_context(layout: &Layout) -> (AgentContext, PathBuf) {
+        let dir = layout.package_dir(TACO_PACKAGE, "1.0.0");
+        fs::create_dir_all(&dir).unwrap();
+        let program = dir.join(if cfg!(windows) { "taco-agent.exe" } else { "taco-agent" });
+        fs::write(&program, b"x").unwrap();
+        let ctx = AgentContext {
+            packages: BTreeMap::from([(TACO_PACKAGE.into(), dir)]),
+            taco: Some(TacoChoice::new("openai", "http://192.0.2.10:8000/v1", "demo-model", Some(65536)).unwrap()),
+            ..Default::default()
+        };
+        (ctx, program)
+    }
+
+    #[test]
+    fn the_taco_agent_runs_its_own_binary_with_the_options_and_needs_no_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        let (ctx, program) = taco_context(&layout);
+        let entry = default_entry("taco-agent").unwrap();
+        let applied = apply(&layout, &ctx, &entry, &program, &|_| {}).unwrap();
+        assert_eq!(applied.len(), 2, "the entry in both files and no other file");
+        for file in machine_files(&layout) {
+            let doc: toml_edit::DocumentMut = fs::read_to_string(&file).unwrap().parse().unwrap();
+            let kind = &doc["agents"]["kinds"]["taco"];
+            assert_eq!(kind["program"].as_str().unwrap(), program.to_string_lossy());
+            let args: Vec<_> = kind["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+            assert_eq!(
+                args,
+                ["--endpoint", "http://192.0.2.10:8000/v1", "--model", "demo-model", "--context-tokens", "65536"]
+            );
+            assert!(kind.get("env").is_none(), "no key, no env table");
+        }
+        for a in &applied {
+            remove(&layout, a).unwrap();
+        }
+        assert!(!machine_files(&layout)[0].exists() && !machine_files(&layout)[1].exists());
+    }
+
+    #[test]
+    fn the_taco_key_goes_to_the_variable_of_its_provider_and_is_kept_but_not_moved_to_another_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        let (mut ctx, program) = taco_context(&layout);
+        let entry = default_entry("taco-agent").unwrap();
+        ctx.taco_key = Some("example-key".into());
+        apply(&layout, &ctx, &entry, &program, &|_| {}).unwrap();
+        let node = machine_files(&layout)[0].clone();
+        let text = fs::read_to_string(&node).unwrap();
+        assert!(text.contains("TACO_AGENT_KEY = \"example-key\""), "{text}");
+        ctx.taco_key = None;
+        apply(&layout, &ctx, &entry, &program, &|_| {}).unwrap();
+        assert!(fs::read_to_string(&node).unwrap().contains("example-key"), "kept by a run without a key");
+        // Another provider is another service: the key of the first does not follow.
+        ctx.taco = Some(TacoChoice::new("anthropic", "", "", None).unwrap());
+        apply(&layout, &ctx, &entry, &program, &|_| {}).unwrap();
+        let text = fs::read_to_string(&node).unwrap();
+        assert!(!text.contains("example-key") && text.contains("--provider"), "{text}");
+        ctx.taco_key = Some("other-key".into());
+        apply(&layout, &ctx, &entry, &program, &|_| {}).unwrap();
+        assert!(fs::read_to_string(&node).unwrap().contains("ANTHROPIC_API_KEY = \"other-key\""));
+    }
+
+    #[test]
+    fn the_taco_agent_needs_a_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        let (mut ctx, program) = taco_context(&layout);
+        ctx.taco = None;
+        let entry = default_entry("taco-agent").unwrap();
+        assert!(matches!(apply(&layout, &ctx, &entry, &program, &|_| {}), Err(Error::TacoNeeded)));
+        assert!(!machine_files(&layout)[0].exists());
+    }
+
+    #[test]
+    fn the_taco_choice_is_checked() {
+        assert!(TacoChoice::new("", "http://192.0.2.10:8000/v1", "m", None).is_ok());
+        assert!(TacoChoice::new("openai", "", "m", None).is_err(), "openai has no default server");
+        assert!(TacoChoice::new("openai", "http://192.0.2.10:8000/v1", "", None).is_err());
+        assert!(TacoChoice::new("openai", "192.0.2.10:8000", "m", None).is_err());
+        assert!(TacoChoice::new("gemini", "http://192.0.2.10:8000/v1", "m", None).is_err());
+        assert!(TacoChoice::new("anthropic", "", "", None).is_ok(), "the agent has defaults for anthropic");
+        assert!(TacoChoice::new("anthropic", "ftp://x", "", None).is_err());
+        assert!(TacoChoice::new("openai", "http://192.0.2.10:8000/v1", "m", Some(0)).is_err());
     }
 
     #[test]
