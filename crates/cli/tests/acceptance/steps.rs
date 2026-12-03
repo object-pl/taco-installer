@@ -621,8 +621,7 @@ step!(feed_offers_agents, |w, a| {
         s.packages.push(PackageSpec::node_runtime("22.0.0"));
         s.packages.push(PackageSpec::agent("agent-kilo", &version));
         s.workloads.retain(|(id, _)| id != "agents");
-        s.workloads
-            .push(("agents".into(), vec!["node-runtime".into(), "agent-kilo".into()]));
+        s.workloads.push(("agents".into(), vec!["node-runtime".into(), "agent-kilo".into()]));
     });
 });
 
