@@ -613,17 +613,15 @@ step!(config_lacks, |w, a| {
 
 // ---- Packages: rust-analyzer, the agents, the Android app ----
 
-// The agents of the feed: the node runtime, the two agents that need it, and the workload that names them.
+// The agents of the feed: the node runtime, the agent that needs it, and the workload that names them.
 step!(feed_offers_agents, |w, a| {
     let version = a[0].to_string();
     w.republish(None, |s| {
-        s.packages.retain(|p| !["node-runtime", "agent-claude-code", "agent-kilo"].contains(&p.id.as_str()));
+        s.packages.retain(|p| !["node-runtime", "agent-kilo"].contains(&p.id.as_str()));
         s.packages.push(PackageSpec::node_runtime("22.0.0"));
-        s.packages.push(PackageSpec::agent("agent-claude-code", &version));
         s.packages.push(PackageSpec::agent("agent-kilo", &version));
         s.workloads.retain(|(id, _)| id != "agents");
-        s.workloads
-            .push(("agents".into(), vec!["node-runtime".into(), "agent-claude-code".into(), "agent-kilo".into()]));
+        s.workloads.push(("agents".into(), vec!["node-runtime".into(), "agent-kilo".into()]));
     });
 });
 

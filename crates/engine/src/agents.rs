@@ -365,7 +365,6 @@ fn remove_kind(layout: &Layout, file: &Path, name: &str) -> Result<()> {
 /// The entries of an agent package that the installer declares itself (the feed does not need to).
 pub fn default_entry(id: &str) -> Option<Entry> {
     let (name, script, args): (&str, &str, Vec<String>) = match id {
-        "agent-claude-code" => ("claude", "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js", vec![]),
         "agent-kilo" => ("kilo", "node_modules/@kilocode/cli/bin/kilo", vec!["acp".into()]),
         _ => return None,
     };
@@ -398,11 +397,15 @@ mod tests {
         let node_dir = layout.package_dir(NODE_PACKAGE, "1.0.0");
         fs::create_dir_all(&node_dir).unwrap();
         fs::write(node_dir.join(if cfg!(windows) { "node.exe" } else { "node" }), b"x").unwrap();
-        let agent_dir = layout.package_dir("agent-claude-code", "1.0.0");
-        let script = agent_dir.join("node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js");
+        let agent_dir = layout.package_dir(KILO_PACKAGE, "1.0.0");
+        let script = agent_dir.join("node_modules/@kilocode/cli/bin/kilo");
         fs::create_dir_all(script.parent().unwrap()).unwrap();
         fs::write(&script, b"x").unwrap();
-        let ctx = AgentContext { packages: BTreeMap::from([(NODE_PACKAGE.into(), node_dir)]), ..Default::default() };
+        let ctx = AgentContext {
+            packages: BTreeMap::from([(NODE_PACKAGE.into(), node_dir)]),
+            kilo: Some(KiloChoice::new("http://192.0.2.10:8000/v1", "demo-model").unwrap()),
+            ..Default::default()
+        };
         (ctx, script)
     }
 
@@ -415,15 +418,15 @@ mod tests {
         fs::create_dir_all(node.parent().unwrap()).unwrap();
         let mine = "# my machine\nlabels = [\"build\"]\n\n[agents.repos]\ndemo = \"/home/me/demo\" # a repository\n\n[lsp]\nprograms = [\"rust-analyzer\"]\n";
         fs::write(&node, mine).unwrap();
-        let entry = default_entry("agent-claude-code").unwrap();
+        let entry = default_entry("agent-kilo").unwrap();
         let applied = apply(&layout, &ctx, &entry, &script, &|_| {}).unwrap();
-        assert_eq!(applied.len(), 2);
+        assert_eq!(applied.len(), 3, "kilo.json and the entry in both files");
         let written = fs::read_to_string(&node).unwrap();
         assert!(written.contains("# my machine") && written.contains("# a repository"), "{written}");
         let parsed: toml_edit::DocumentMut = written.parse().unwrap();
         assert_eq!(parsed["agents"]["repos"]["demo"].as_str(), Some("/home/me/demo"));
-        assert!(parsed["agents"]["kinds"]["claude"]["program"].as_str().unwrap().contains("node"));
-        assert_eq!(parsed["agents"]["kinds"]["claude"]["args"].as_array().unwrap().len(), 1);
+        assert!(parsed["agents"]["kinds"]["kilo"]["program"].as_str().unwrap().contains("node"));
+        assert_eq!(parsed["agents"]["kinds"]["kilo"]["args"].as_array().unwrap().len(), 2);
         for a in &applied {
             remove(&layout, a).unwrap();
         }
@@ -438,15 +441,15 @@ mod tests {
         let (ctx, script) = context(&layout);
         let files = machine_files(&layout);
         fs::create_dir_all(files[0].parent().unwrap()).unwrap();
-        let mine = "[agents.kinds.claude]\nprogram = \"/usr/bin/node\"\nargs = [\"/opt/acp.js\"]\n";
+        let mine = "[agents.kinds.kilo]\nprogram = \"/usr/bin/node\"\nargs = [\"/opt/acp.js\"]\n";
         fs::write(&files[0], mine).unwrap();
         let warned = std::cell::RefCell::new(Vec::new());
-        let entry = default_entry("agent-claude-code").unwrap();
+        let entry = default_entry("agent-kilo").unwrap();
         let applied = apply(&layout, &ctx, &entry, &script, &|m| warned.borrow_mut().push(m.to_string())).unwrap();
-        assert_eq!(applied.len(), 1, "only the other file got the entry");
+        assert_eq!(applied.len(), 2, "kilo.json and the other file got the entry; this one did not");
         assert_eq!(warned.borrow().len(), 1);
         assert_eq!(fs::read_to_string(&files[0]).unwrap(), mine);
-        remove_kind(&layout, &files[0], "claude").unwrap();
+        remove_kind(&layout, &files[0], "kilo").unwrap();
         assert_eq!(fs::read_to_string(&files[0]).unwrap(), mine);
     }
 
@@ -458,7 +461,7 @@ mod tests {
         let files = machine_files(&layout);
         fs::create_dir_all(files[0].parent().unwrap()).unwrap();
         fs::write(&files[0], "this = is not = toml").unwrap();
-        let entry = default_entry("agent-claude-code").unwrap();
+        let entry = default_entry("agent-kilo").unwrap();
         assert!(apply(&layout, &ctx, &entry, &script, &|_| {}).is_err());
         assert_eq!(fs::read_to_string(&files[0]).unwrap(), "this = is not = toml");
     }
@@ -468,6 +471,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         let (mut ctx, _) = context(&layout);
+        ctx.kilo = None;
         let kilo_dir = layout.package_dir("agent-kilo", "1.0.0");
         let script = kilo_dir.join("node_modules/@kilocode/cli/bin/kilo");
         fs::create_dir_all(script.parent().unwrap()).unwrap();

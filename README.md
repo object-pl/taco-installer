@@ -2,7 +2,7 @@
 
 Installer and package manager for [Taco](https://github.com/object-pl/taco-editor): the editor, its node, the agents, rust-analyzer, the Android app and modules. It installs, updates, modifies, repairs and removes them, from a window and from the command line. The design is in [DESIGN.md](DESIGN.md).
 
-Phases I1, I2 and I3 are implemented: the engine, the command line, the window and the bootstrappers, for `taco-editor`, `taco-node`, `rust-analyzer`, `node-runtime`, `agent-claude-code` and `agent-kilo` on Windows and Linux, and the Android app over adb. Modules (`.taco` files) come in phase I4.
+Phases I1, I2 and I3 are implemented: the engine, the command line, the window and the bootstrappers, for `taco-editor`, `taco-node`, `rust-analyzer`, `node-runtime` and `agent-kilo` on Windows and Linux, and the Android app over adb. Modules (`.taco` files) come in phase I4.
 
 | Program | What it is |
 |---|---|
@@ -124,21 +124,21 @@ A package archive is a `.zip` (Windows) or a `.tar.zst` (Linux) with the files a
 
 ## Packages
 
-The feed of `taco-editor` has these packages and workloads. `rust-analyzer`, `node-runtime`, `agent-claude-code` and `agent-kilo` are archives that the release workflow of `taco-editor` builds from pinned upstream artefacts (pins and checksums in `release/upstream.json` there), with their licences in `licenses/`; nothing runs npm on the user's machine.
+The feed of `taco-editor` has these packages and workloads. `rust-analyzer`, `node-runtime` and `agent-kilo` are archives that the release workflow of `taco-editor` builds from pinned upstream artefacts (pins and checksums in `release/upstream.json` there), with their licences in `licenses/`; nothing runs npm on the user's machine.
 
 | Workload | Packages | What the installer does besides unpacking |
 |---|---|---|
 | `editor` | `taco-editor`, `taco-node` | Shortcut, launchers, autostart of the node. |
 | `node` | `taco-node` | Autostart of the node only. |
 | `rust` | `rust-analyzer` | A launcher `rust-analyzer` on the `PATH` (a link in `~/.local/bin`; on Windows `rust-analyzer.exe` in `<root>\bin`, because the editor and the node start it by name and Windows finds only `.exe`). Then it looks for `cargo` and says how to get `rustup` when there is none; it never installs them. |
-| `agents` | `node-runtime`, `agent-claude-code`, `agent-kilo` | The `[agents.kinds.claude]` and `[agents.kinds.kilo]` entries of `machine.toml`, see below. `node-runtime` is not put on the `PATH`. |
+| `agents` | `node-runtime`, `agent-kilo` | The `[agents.kinds.kilo]` entry of `machine.toml`, see below. `node-runtime` is not put on the `PATH`. |
 | `tablet` | `taco-android` | Installed on a device with `taco-installer android install`, not unpacked. |
 
 ### Agents and machine.toml
 
 An agent package declares an agent kind. The installer writes `[agents.kinds.<name>]` with `program` set to the `node` of `node-runtime` and `args` starting with the agent's script, into `<settings folder>/node/machine.toml` (read by the node program) and `<settings folder>/machine.toml` (read by the editor for the node it hosts). It edits the files with `toml_edit`, so comments, key order and every other table stay as written. An entry whose program is outside the install folder is the user's: it is kept, with a note, and never removed. A file that is not valid TOML is left alone and the install fails. Removing an agent removes only its entry (and a file that is empty afterwards); updating `node-runtime` writes the entries again for the new path. A node hosts agents only when `[agents.repos]` lists a repository; the installer does not write that table.
 
-Kilo needs an OpenAI-compatible server. `--kilo-url` and `--kilo-model` give it (the command line asks at a terminal when they are missing; the window shows the fields when Kilo is ticked on the Modify screen). They go to `<settings folder>/agents/kilo/kilo.json`, which the entry points at with `KILO_CONFIG`; `HOME` and `XDG_*` of the entry point below `<settings folder>/agents/kilo`, and the `KILO_*` switches turn off telemetry, session upload, the model list and the update check. Kilo downloads its provider package `@ai-sdk/openai-compatible` at its first start, so that start needs the Internet. No key is stored unless one is given: `--kilo-key-env <VAR>` reads it from an environment variable, `--kilo-key-file <file>` from the first line of a file (never from an argument). The key is written only to the `env` table of the entry as `TACO_KILO_API_KEY`, in plain text, in the two `machine.toml` files; `kilo.json` refers to it as `{env:TACO_KILO_API_KEY}`. `taco-installer kilo --kilo-url ... --kilo-model ... --kilo-key-file ...` changes the choice of an installed Kilo. Claude Code needs no setting: the user signs in to Claude Code on the machine.
+Kilo needs an OpenAI-compatible server. `--kilo-url` and `--kilo-model` give it (the command line asks at a terminal when they are missing; the window shows the fields when Kilo is ticked on the Modify screen). They go to `<settings folder>/agents/kilo/kilo.json`, which the entry points at with `KILO_CONFIG`; `HOME` and `XDG_*` of the entry point below `<settings folder>/agents/kilo`, and the `KILO_*` switches turn off telemetry, session upload, the model list and the update check. Kilo downloads its provider package `@ai-sdk/openai-compatible` at its first start, so that start needs the Internet. No key is stored unless one is given: `--kilo-key-env <VAR>` reads it from an environment variable, `--kilo-key-file <file>` from the first line of a file (never from an argument). The key is written only to the `env` table of the entry as `TACO_KILO_API_KEY`, in plain text, in the two `machine.toml` files; `kilo.json` refers to it as `{env:TACO_KILO_API_KEY}`. `taco-installer kilo --kilo-url ... --kilo-model ... --kilo-key-file ...` changes the choice of an installed Kilo. The installer carries no proprietary agent (Taco and its feed contain only permissive code). Claude Code is set up by the user: the adapter from npm and an `[agents.kinds.claude]` entry in `machine.toml`, described in `docs/agents.md` of `taco-editor`; the installer keeps such an entry as it is.
 
 ### The Android app
 

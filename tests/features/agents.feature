@@ -13,11 +13,8 @@ Feature: Agents
     When I run "install --workload agents --kilo-url http://192.0.2.10:8000/v1 --kilo-model demo-model"
     Then the command succeeds
     And the package "node-runtime" is installed at version "22.0.0"
-    And the package "agent-claude-code" is installed at version "0.5.0"
     And the package "agent-kilo" is installed at version "0.5.0"
-    And the node settings have the agent kind "claude"
     And the node settings have the agent kind "kilo"
-    And the editor settings have the agent kind "claude"
     And the editor settings have the agent kind "kilo"
     And the node settings contain "# my machine"
     And the node settings contain "# a repository"
@@ -26,21 +23,15 @@ Feature: Agents
     And the Kilo configuration names the server "http://192.0.2.10:8000/v1" and the model "demo-model"
     And in the node settings the agent kind "kilo" does not have the variable "TACO_KILO_API_KEY"
 
-  Scenario: Removing one agent removes only its entries
+  Scenario: Removing the agent removes its entries and keeps the rest of machine.toml
     Given the settings of the node hold "# my machine\n[agents.repos]\ndemo = \"/home/me/demo\"\n"
     And I run "install --workload agents --kilo-url http://192.0.2.10:8000/v1 --kilo-model demo-model"
     When I run "modify --remove agent-kilo"
     Then the command succeeds
     And the node settings do not have the agent kind "kilo"
-    And the node settings have the agent kind "claude"
-    And the editor settings have the agent kind "claude"
     And the node settings contain "# my machine"
     And the node settings contain "demo = \"/home/me/demo\""
     And the Kilo configuration is gone
-    When I run "modify --remove agent-claude-code"
-    Then the command succeeds
-    And the node settings do not have the agent kind "claude"
-    And the node settings contain "demo = \"/home/me/demo\""
     And the editor settings file does not exist
 
   Scenario: Uninstalling removes the entries and leaves the rest of machine.toml
@@ -49,7 +40,6 @@ Feature: Agents
     When I run "uninstall --all"
     Then the command succeeds
     And the editor settings contain "tab_size = 3"
-    And the editor settings do not have the agent kind "claude"
     And the editor settings do not have the agent kind "kilo"
 
   Scenario: Kilo has no default server and nothing is installed without one
@@ -82,36 +72,36 @@ Feature: Agents
     And in the node settings the agent kind "kilo" has the variable "TACO_KILO_API_KEY"
 
   Scenario: An entry that the user wrote is kept
-    Given the settings of the node hold "[agents.kinds.claude]\nprogram = \"/usr/bin/node\"\nargs = [\"/opt/acp.js\"]\n"
-    When I run "install --package agent-claude-code"
+    Given the settings of the node hold "[agents.kinds.kilo]\nprogram = \"/usr/bin/node\"\nargs = [\"/opt/acp.js\"]\n"
+    When I run "install --package agent-kilo --kilo-url http://192.0.2.10:8000/v1 --kilo-model demo-model"
     Then the command succeeds
     And the error contains "is not the installer"
     And the node settings contain "/opt/acp.js"
-    And the editor settings have the agent kind "claude"
-    When I run "modify --remove agent-claude-code"
+    And the editor settings have the agent kind "kilo"
+    When I run "modify --remove agent-kilo"
     Then the command succeeds
     And the node settings contain "/opt/acp.js"
-    And the editor settings do not have the agent kind "claude"
+    And the editor settings do not have the agent kind "kilo"
 
   Scenario: A machine.toml that is not TOML is left as it is
     Given the settings of the node hold "this = is not = toml"
-    When I run "install --package agent-claude-code"
+    When I run "install --package agent-kilo --kilo-url http://192.0.2.10:8000/v1 --kilo-model demo-model"
     Then the command fails
     And the error contains "not valid TOML"
     And the node settings contain "this = is not = toml"
-    And the package "agent-claude-code" is not installed
+    And the package "agent-kilo" is not installed
 
   Scenario: Updating the runtime points the agents at the new one
-    Given I run "install --package agent-claude-code"
+    Given I run "install --package agent-kilo --kilo-url http://192.0.2.10:8000/v1 --kilo-model demo-model"
     And the feed offers the node runtime at version "23.0.0"
     When I run "update --all"
     Then the command succeeds
     And the package "node-runtime" is installed at version "23.0.0"
-    And in the node settings the agent kind "claude" runs the node of node-runtime "23.0.0"
-    And in the editor settings the agent kind "claude" runs the node of node-runtime "23.0.0"
+    And in the node settings the agent kind "kilo" runs the node of node-runtime "23.0.0"
+    And in the editor settings the agent kind "kilo" runs the node of node-runtime "23.0.0"
 
   Scenario: The runtime is not removed while an agent needs it
-    Given I run "install --package agent-claude-code"
+    Given I run "install --package agent-kilo --kilo-url http://192.0.2.10:8000/v1 --kilo-model demo-model"
     When I run "modify --remove node-runtime"
     Then the command fails
     And the error contains "needed by"
