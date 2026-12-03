@@ -108,10 +108,9 @@ impl PackageSpec {
         p
     }
 
-    /// `agent-claude-code` or `agent-kilo`: the script the agent entry names, and the package it needs.
+    /// `agent-kilo`: the script the agent entry names, and the package it needs.
     pub fn agent(id: &str, version: &str) -> PackageSpec {
         let script = match id {
-            "agent-claude-code" => "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
             "agent-kilo" => "node_modules/@kilocode/cli/bin/kilo",
             other => panic!("no agent package {other}"),
         };

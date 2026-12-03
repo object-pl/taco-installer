@@ -64,9 +64,7 @@ Feature: Android devices and the Kilo agent in the window
     And I press "Install"
     And I wait until I see "Finished"
     Then the package "agent-kilo" is installed at version "0.5.0"
-    And the package "agent-claude-code" is installed at version "0.5.0"
     And the node settings have the agent kind "kilo"
-    And the node settings have the agent kind "claude"
 
   Scenario: Without Kilo ticked no server is asked for
     Given the feed also offers the agents at version "0.5.0"
@@ -74,10 +72,9 @@ Feature: Android devices and the Kilo agent in the window
     When I wait until I see "Feed of stable"
     And I select the tab "Modify"
     And I select the tab "Individual components"
-    And I tick "agent-claude-code"
+    And I tick "node-runtime"
     Then I do not see "Kilo agent"
     When I press "Install"
     And I wait until I see "Finished"
-    Then the package "agent-claude-code" is installed at version "0.5.0"
-    And the node settings have the agent kind "claude"
+    Then the package "node-runtime" is installed at version "22.0.0"
     And the node settings do not have the agent kind "kilo"

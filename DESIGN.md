@@ -28,7 +28,6 @@ A **package** is one thing with a version, built for one platform:
 | `taco-android` | the APK, installed on a tablet or phone over `adb` (USB or wireless debugging) | Android, from a desktop |
 | `rust-analyzer` | the language server (MIT or Apache-2.0); a launcher `rust-analyzer` on the `PATH` | Windows, Linux |
 | `node-runtime` | Node.js (MIT): `node` only, no npm; the agents that are npm packages run on it | Windows, Linux |
-| `agent-claude-code` | `@agentclientprotocol/claude-agent-acp` (Apache-2.0). The user signs in to Claude Code; the installer never asks for an account. | Windows, Linux |
 | `agent-kilo` | `@kilocode/cli` (MIT), with the address of an OpenAI-compatible server asked during setup | Windows, Linux |
 | module packs | `.taco` files of phase 11 (languages, modules with code) | wherever the module says |
 
@@ -40,7 +39,7 @@ change single packages on the "Individual components" tab:
   laptop).
 - **Rust**: `rust-analyzer`. After the install it looks for `cargo` (in the `PATH` and in `CARGO_HOME/bin`) and, when
   there is none, says how to get `rustup`. It does not install `rustup` or `cargo`.
-- **Agents**: `node-runtime`, `agent-claude-code` and `agent-kilo`; the user can untick an agent on the
+- **Agents**: `node-runtime` and `agent-kilo`; the user can untick Kilo on the
   "Individual components" tab. The installer writes the `[agents.kinds.*]` entries of `machine.toml`, see
   "Agents" below.
 - **Tablet or phone**: `taco-android`, installed from the desktop over `adb` on a device that is connected, see
@@ -52,7 +51,7 @@ It never removes a package another installed package needs.
 
 ### Upstream packages
 
-`rust-analyzer`, `node-runtime`, `agent-claude-code` and `agent-kilo` are not written by Taco. The release workflow of
+`rust-analyzer`, `node-runtime` and `agent-kilo` are not written by Taco. The release workflow of
 `taco-editor` builds an archive of each for Windows x64 and Linux x64 from a pinned upstream artefact (the pins and
 their sha256 are in `release/upstream.json`, the npm packages are pinned by `package-lock.json`) and publishes it
 with the other packages; the feed names that archive, so the installer downloads from the release of Taco and checks
@@ -67,8 +66,8 @@ agents the npm version), not the version of Taco. `docs/release.md` of `taco-edi
 
 ### Agents
 
-The packages `agent-claude-code` and `agent-kilo` depend on `node-runtime`. The entries are a system action of
-the fixed list (kind `agent`): the installer writes `[agents.kinds.claude]` or `[agents.kinds.kilo]`, with `program`
+The package `agent-kilo` depends on `node-runtime`. The entry is a system action of
+the fixed list (kind `agent`): the installer writes `[agents.kinds.kilo]`, with `program`
 set to the `node` of `node-runtime` and `args` starting with the script of the agent, into two files: `machine.toml`
 of the node (`<settings folder>/node/machine.toml`) and `machine.toml` of the editor (`<settings folder>/machine.toml`).
 The file is edited with `toml_edit`, so comments, the order and every other table stay as the user wrote them. An
@@ -77,7 +76,11 @@ installer says so. A file that is not valid TOML is not touched and the install 
 of `node-runtime` writes the entries again for the new path. Removing an agent removes its entry, and a file that
 is empty afterwards. `[agents.repos]` is not written: a node hosts agents only when the user lists a repository.
 
-Claude Code needs nothing else: the user signs in to Claude Code on the machine.
+**Licence rule.** Taco, its release and its feed contain only code under a permissive licence (MIT, Apache-2.0, BSD, ISC
+and similar). A proprietary agent is neither packaged nor installed by this installer. Claude Code is the case in point:
+its adapter depends on packages under Anthropic's terms, so a user who wants it installs the adapter from npm and adds the
+`[agents.kinds.claude]` entry to `machine.toml` by hand, as `docs/agents.md` of `taco-editor` describes. The installer leaves
+such an entry alone (an entry outside the install folder is the user's).
 
 Kilo needs an OpenAI-compatible server. The window (Modify screen, fields that appear when Kilo is ticked) and the
 command line (`--kilo-url`, `--kilo-model`, asked at a terminal when missing) take its address and the model id. They
@@ -237,7 +240,7 @@ program that an update started carries `TACO_INSTALLER_UPDATED` in its environme
   taco-installer install --workload editor --workload rust [--quiet]
   taco-installer install --package agent-kilo
   taco-installer update [--all | <package>]
-  taco-installer modify --remove agent-claude-code
+  taco-installer modify --remove agent-kilo
   taco-installer rollback <package>
   taco-installer repair
   taco-installer uninstall [--all] [--remove-settings]
