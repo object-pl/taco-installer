@@ -527,6 +527,53 @@ step!(uninstall_entry, |w, a| {
     }
 });
 
+/// The shortcut of the editor, read or written with the shell's own `WScript.Shell`.
+#[cfg(windows)]
+fn shortcut_script(w: &InstallerWorld, body: &str) -> String {
+    let path = w.shortcut_dir().join("Taco.lnk");
+    let script = format!("$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); {body}", path.display());
+    let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+// The shortcut of an installer before this change: it starts in the program's folder.
+step!(editor_shortcut_starts_in_program_folder, |w, _a| {
+    #[cfg(windows)]
+    {
+        let target = shortcut_script(w, "$s.TargetPath");
+        let dir = std::path::Path::new(&target).parent().unwrap().display().to_string();
+        shortcut_script(w, &format!("$s.WorkingDirectory = '{dir}'; $s.Save()"));
+        assert_eq!(shortcut_script(w, "$s.WorkingDirectory"), dir);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = w;
+        panic!("a Start menu shortcut exists on Windows only; tag the scenario @windows");
+    }
+});
+
+step!(editor_shortcut_starts_in_desktop, |w, _a| {
+    #[cfg(windows)]
+    {
+        // The Desktop as the shell resolves it (OneDrive may have moved it), asked the other way round than the
+        // installer asks it.
+        let desktop = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"])
+            .output()
+            .unwrap();
+        let desktop = String::from_utf8_lossy(&desktop.stdout).trim().to_string();
+        assert!(!desktop.is_empty(), "the Desktop folder");
+        assert_eq!(shortcut_script(w, "$s.WorkingDirectory"), desktop);
+        assert_eq!(shortcut_script(w, "$s.Arguments"), "", "the Taco shortcut has no arguments");
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = w;
+        panic!("a Start menu shortcut exists on Windows only; tag the scenario @windows");
+    }
+});
+
 step!(entries_point_to, |w, a| {
     // `the editor entries point to version "x"`
     let want = format!("taco-editor{}{}", std::path::MAIN_SEPARATOR, &a[0]);
@@ -968,6 +1015,7 @@ pub fn collection() -> Collection<InstallerWorld> {
         (r#"^the feed has expired$"#.into(), feed_expired),
         (format!(r#"^the checksum of {Q} in the feed is wrong$"#), feed_wrong_checksum),
         (r#"^settings exist in the configuration folder$"#.into(), settings_exist),
+        (r#"^the editor shortcut starts in the program's folder$"#.into(), editor_shortcut_starts_in_program_folder),
         (format!(r#"^the file {Q} of {Q} {Q} is changed$"#), tamper_file),
         (format!(r#"^the file {Q} of {Q} {Q} is deleted$"#), delete_file),
         (format!(r#"^the editor of version {Q} is running$"#), editor_running),
@@ -1019,6 +1067,10 @@ pub fn collection() -> Collection<InstallerWorld> {
         (format!(r#"^the folder of {Q} {Q} (exists|does not exist)$"#), folder_exists),
         (format!(r#"^the file {Q} of {Q} {Q} is (the original|changed|missing)$"#), file_is),
         (r#"^the editor shortcut (exists|does not exist)$"#.into(), editor_shortcut),
+        (
+            r#"^the editor shortcut starts in the Desktop folder with no arguments$"#.into(),
+            editor_shortcut_starts_in_desktop,
+        ),
         (r#"^the node autostart entry (exists|does not exist)$"#.into(), node_autostart),
         (r#"^the uninstall entry (exists|does not exist)$"#.into(), uninstall_entry),
         (format!(r#"^the editor entries point to version {Q}$"#), entries_point_to),

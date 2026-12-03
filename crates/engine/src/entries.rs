@@ -175,6 +175,12 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
     fs::rename(&tmp, path).ctx(|| format!("replace {}", path.display()))
 }
 
+/// The Desktop if it exists, else the profile folder, else nothing (the shortcut then has no working directory).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn choose_start_folder(desktop: Option<PathBuf>, profile: Option<PathBuf>) -> Option<PathBuf> {
+    desktop.filter(|d| d.is_dir()).or_else(|| profile.filter(|p| p.is_dir()))
+}
+
 #[cfg(not(windows))]
 mod platform {
     use std::process::{Command, Stdio};
@@ -442,6 +448,38 @@ pub(crate) mod platform {
         }
         Ok(())
     }
+
+    /// The path of a known folder of the user (`FOLDERID_*`), as the shell resolves it, so a Desktop that
+    /// OneDrive or the user moved is found where it is.
+    fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::System::Com::CoTaskMemFree;
+        use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+        let mut raw: *mut u16 = std::ptr::null_mut();
+        // SAFETY: `id` is a valid GUID, a null token means the current user, and `raw` is freed with
+        // `CoTaskMemFree` after it is copied, as the API requires (also when it fails).
+        unsafe {
+            let hr = SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw);
+            let path = if hr >= 0 && !raw.is_null() {
+                let len = (0..).take_while(|&i| *raw.add(i) != 0).count();
+                Some(PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw, len))))
+            } else {
+                None
+            };
+            CoTaskMemFree(raw.cast());
+            path
+        }
+    }
+
+    /// The working directory of the shortcuts: the Desktop, else the profile folder.
+    pub fn start_folder() -> Option<PathBuf> {
+        use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Profile};
+        choose_start_folder(
+            known_folder(&FOLDERID_Desktop),
+            known_folder(&FOLDERID_Profile).or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from)),
+        )
+    }
+
     pub fn apply_one(ctx: &Context, e: &Entry, exe: &Path, out: &mut Vec<Applied>) -> Result<()> {
         match e.kind {
             // Agent kinds are made by `agents::apply` before this is called.
@@ -480,9 +518,9 @@ pub(crate) mod platform {
                     .ctx(|| format!("create {}", ctx.layout.shortcut_dir.display()))?;
                 let mut link = mslnk::ShellLink::new(exe).map_err(|e| Error::Other(format!("shortcut: {e}")))?;
                 link.set_name(Some(e.title.clone().unwrap_or_else(|| e.name.clone())));
-                if let Some(dir) = exe.parent() {
-                    link.set_working_dir(Some(dir.to_string_lossy().into_owned()));
-                }
+                // The program starts on the Desktop, not in its own install folder: a version folder is gone after
+                // the next update, and a program that opens "the current folder" should not open its own files.
+                link.set_working_dir(start_folder().map(|d| d.to_string_lossy().into_owned()));
                 if !e.args.is_empty() {
                     link.set_arguments(Some(
                         expanded_args(ctx.layout, &e.args).iter().map(|a| quote(a)).collect::<Vec<_>>().join(" "),
@@ -691,6 +729,27 @@ mod tests {
         assert!(!default_entries("taco-editor").is_empty());
         assert!(!default_entries("taco-node").is_empty());
         assert!(default_entries("other").is_empty());
+    }
+
+    #[test]
+    fn the_start_folder_is_the_desktop_then_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = dir.path().join("Desktop");
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        // No Desktop on disk: the profile folder.
+        assert_eq!(choose_start_folder(Some(desktop.clone()), Some(profile.clone())), Some(profile.clone()));
+        assert_eq!(choose_start_folder(None, Some(profile.clone())), Some(profile.clone()));
+        fs::create_dir_all(&desktop).unwrap();
+        assert_eq!(choose_start_folder(Some(desktop.clone()), Some(profile.clone())), Some(desktop));
+        assert_eq!(choose_start_folder(None, Some(dir.path().join("missing"))), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_desktop_is_resolved_with_the_shell_api() {
+        let folder = platform::start_folder().expect("a Desktop or profile folder");
+        assert!(folder.is_dir(), "{}", folder.display());
     }
 
     #[cfg(not(windows))]

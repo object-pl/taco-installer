@@ -20,6 +20,21 @@ Feature: System entries on Windows
     Then the editor entries point to version "2.0.0"
     And the node entries point to version "2.0.0"
 
+  Scenario: The shortcut starts Taco on the Desktop
+    Then the editor shortcut starts in the Desktop folder with no arguments
+
+  Scenario: A repair rewrites a shortcut that starts in the program's folder
+    Given the editor shortcut starts in the program's folder
+    When I run "repair"
+    Then the editor shortcut starts in the Desktop folder with no arguments
+
+  Scenario: An update rewrites a shortcut that starts in the program's folder
+    Given the editor shortcut starts in the program's folder
+    And the feed is replaced by one at version "2.0.0"
+    When I run "update --all"
+    Then the editor entries point to version "2.0.0"
+    And the editor shortcut starts in the Desktop folder with no arguments
+
   Scenario: Uninstall removes all three
     When I run "uninstall --all"
     Then the editor shortcut does not exist
