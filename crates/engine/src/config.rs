@@ -13,9 +13,6 @@ pub struct InstallConfig {
     /// Packages that were chosen one by one, not through a workload. Dependencies are not listed.
     #[serde(default)]
     pub packages: Vec<String>,
-    /// The server and model of the Kilo agent, when it is installed. The key is never exported.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kilo: Option<crate::agents::KiloChoice>,
     /// The provider, endpoint and model of Taco's agent, when it is installed. The key is never exported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taco_agent: Option<crate::agents::TacoChoice>,
@@ -51,8 +48,7 @@ mod tests {
             format: 1,
             channel: "stable".into(),
             workloads: vec!["editor".into()],
-            packages: vec!["agent-kilo".into()],
-            kilo: Some(crate::agents::KiloChoice::new("http://192.0.2.10:8000/v1", "demo").unwrap()),
+            packages: vec!["rust-analyzer".into()],
             taco_agent: Some(
                 crate::agents::TacoChoice::new("openai", "http://192.0.2.11:8000/v1", "demo", Some(65536)).unwrap(),
             ),

@@ -90,8 +90,8 @@ replaces the shared preview until the next night.
 ## Other packages in the feed
 
 The feed that the installer reads has more than the installer block: `taco-editor`, `taco-node`, `taco-android`, and since phase I3
-`rust-analyzer`, `node-runtime` and `agent-kilo`. This repository publishes none of them. The release workflow of
-`taco-editor` builds the last three from pinned upstream artefacts and publishes them as Taco-built archives; the pins, their checksums,
+`rust-analyzer` and `taco-agent` (`node-runtime` and `agent-kilo` left on 2026-12-03). This repository publishes none of them. The release workflow of
+`taco-editor` builds `rust-analyzer` from a pinned upstream artefact and publishes it as a Taco-built archive; the pin, its checksum,
 the licences and the way to change a pin are in `docs/release.md` of `taco-editor`. The installer therefore always downloads from the
 release of Taco and checks the checksum of the signed feed; it does not fetch anything from the upstream projects and does not run npm.
 

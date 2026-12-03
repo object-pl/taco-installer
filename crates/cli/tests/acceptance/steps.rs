@@ -613,16 +613,85 @@ step!(config_lacks, |w, a| {
 
 // ---- Packages: rust-analyzer, the agents, the Android app ----
 
-// The agents of the feed: the node runtime, the agent that needs it, and the workload that names them.
-step!(feed_offers_agents, |w, a| {
-    let version = a[0].to_string();
-    w.republish(None, |s| {
-        s.packages.retain(|p| !["node-runtime", "agent-kilo"].contains(&p.id.as_str()));
-        s.packages.push(PackageSpec::node_runtime("22.0.0"));
-        s.packages.push(PackageSpec::agent("agent-kilo", &version));
-        s.workloads.retain(|(id, _)| id != "agents");
-        s.workloads.push(("agents".into(), vec!["node-runtime".into(), "agent-kilo".into()]));
-    });
+// An install left by an installer from before 2026-12-03: agent-kilo with the node-runtime it needed (a dependency),
+// the Kilo entry in both settings files (appended to what the scenario put there), `kilo.json`, and state.json.
+// The feed of the scenario does not list either package.
+step!(older_install_with_kilo, |w, a| {
+    use std::collections::BTreeMap;
+    use taco_installer_engine::feed::{Entry, EntryKind};
+    use taco_installer_engine::state::{Applied, Installed, State, Version};
+
+    let (kilo_version, node_version) = (a[0].to_string(), a[1].to_string());
+    let node_dir = w.package_dir("node-runtime", &node_version);
+    let kilo_dir = w.package_dir("agent-kilo", &kilo_version);
+    let node = node_dir.join(if cfg!(windows) { "node.exe" } else { "node" });
+    let script = kilo_dir.join("node_modules").join("@kilocode").join("cli").join("bin").join("kilo");
+    write_text(&node, "node");
+    write_text(&script, "kilo");
+    let kilo_json = w.config_dir().join("agents").join("kilo").join("kilo.json");
+    write_text(&kilo_json, "{}");
+
+    let slash = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+    let entry = format!(
+        "\n[agents.kinds.kilo]\nprogram = \"{}\"\nargs = [\"{}\", \"acp\"]\n\n[agents.kinds.kilo.env]\nKILO_CONFIG = \"{}\"\n",
+        slash(&node),
+        slash(&script),
+        slash(&kilo_json)
+    );
+    let mut applied =
+        vec![Applied { kind: "file".into(), location: kilo_json.to_string_lossy().into_owned(), unit: None }];
+    for file in [node_settings(w), editor_settings(w)] {
+        let mut text = read(&file);
+        text.push_str(&entry);
+        write_text(&file, &text);
+        applied.push(Applied {
+            kind: "toml".into(),
+            location: format!("{}|agents.kinds.kilo", file.display()),
+            unit: None,
+        });
+    }
+
+    let version = |version: &str, depends: Vec<String>, entries: Vec<Entry>, applied: Vec<Applied>| Version {
+        version: version.into(),
+        title: String::new(),
+        depends,
+        url: "https://example.com/gone.tar.zst".into(),
+        sha256: "0".repeat(64),
+        size: 1,
+        archive: None,
+        files: BTreeMap::new(),
+        entries,
+        applied,
+        notes: None,
+    };
+    let kilo_entry = Entry {
+        kind: EntryKind::Agent,
+        name: "kilo".into(),
+        exe: "node_modules/@kilocode/cli/bin/kilo".into(),
+        title: None,
+        args: vec!["acp".into()],
+        when_exists: None,
+        direct: false,
+    };
+    let mut state = State { format: 1, ..Default::default() };
+    state.packages.insert(
+        "agent-kilo".into(),
+        Installed {
+            current: version(&kilo_version, vec!["node-runtime".into()], vec![kilo_entry], applied),
+            previous: None,
+            explicit: true,
+        },
+    );
+    state.packages.insert(
+        "node-runtime".into(),
+        Installed {
+            current: version(&node_version, Vec::new(), Vec::new(), Vec::new()),
+            previous: None,
+            explicit: false,
+        },
+    );
+    std::fs::create_dir_all(w.root()).unwrap();
+    state.save(&w.root().join("state.json")).unwrap();
 });
 
 // Taco's agent: one program that needs no runtime, added to the agents workload.
@@ -763,21 +832,6 @@ fn settings_path(w: &InstallerWorld, which: &str) -> std::path::PathBuf {
     if which == "node" { node_settings(w) } else { editor_settings(w) }
 }
 
-step!(settings_have_kind, |w, a| {
-    let path = settings_path(w, &a[0]);
-    let doc = parse_toml(&path);
-    let Some(kind) = kind_of(&doc, &a[1]) else {
-        panic!("no [agents.kinds.{}] in {}:\n{}", &a[1], path.display(), read(&path));
-    };
-    let program = kind["program"].as_str().unwrap_or("");
-    let node = if cfg!(windows) { "node.exe" } else { "node" };
-    assert!(program.ends_with(node) && program.contains("node-runtime"), "program is {program:?}");
-    assert!(std::path::Path::new(program).is_file(), "{program} does not exist");
-    let script = kind["args"][0].as_str().unwrap_or("");
-    assert!(script.contains("node_modules"), "first argument is {script:?}");
-    assert!(std::path::Path::new(script).is_file(), "{script} does not exist");
-});
-
 step!(settings_have_taco_kind, |w, a| {
     let path = settings_path(w, &a[0]);
     let doc = parse_toml(&path);
@@ -825,14 +879,6 @@ step!(kind_has_env, |w, a| {
 
 step!(kind_lacks_env, |w, a| {
     assert!(env_value(w, &a[0], &a[1], &a[2]).is_none(), "variable {} is in the entry {}", &a[2], &a[1]);
-});
-
-step!(kilo_config_names, |w, a| {
-    let path = w.config_dir().join("agents").join("kilo").join("kilo.json");
-    let json: serde_json::Value =
-        serde_json::from_str(&read(&path)).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    assert_eq!(json["provider"]["local"]["options"]["baseURL"].as_str(), Some(&a[0]));
-    assert_eq!(json["model"].as_str(), Some(format!("local/{}", &a[1]).as_str()));
 });
 
 step!(kilo_config_gone, |w, _a| {
@@ -900,33 +946,9 @@ step!(env_is_set, |w, a| {
     w.env.push((a[0].to_string(), a[1].to_string()));
 });
 
-step!(feed_replaced_node_runtime, |w, a| {
-    let p = PackageSpec::node_runtime(&a[0]);
-    let day = w.next_day();
-    let published = w.published(day);
-    w.republish(None, |s| {
-        s.published = published;
-        s.packages.retain(|p| p.id != "node-runtime");
-        s.packages.push(p);
-    });
-});
-
 step!(error_lacks, |w, a| {
     let l = last(w);
     assert!(!l.stderr.contains(&a[0]), "stderr has {:?}:\n{}", &a[0], l.stderr);
-});
-
-// The program of an agent kind is the `node` of this version of node-runtime.
-step!(kind_runs_node_from, |w, a| {
-    let doc = parse_toml(&settings_path(w, &a[0]));
-    let program =
-        kind_of(&doc, &a[1]).and_then(|k| k.get("program")).and_then(|p| p.as_str()).unwrap_or("").to_string();
-    let want = w.package_dir("node-runtime", &a[2]);
-    assert!(
-        std::path::Path::new(&program).starts_with(&want),
-        "the program is {program}, wanted it under {}",
-        want.display()
-    );
 });
 
 step!(adb_not_asked_to_uninstall, |w, _a| {
@@ -956,7 +978,10 @@ pub fn collection() -> Collection<InstallerWorld> {
         (r#"^the window program records how it is started$"#.into(), marker_set),
         (r#"^the editor shortcut is deleted$"#.into(), delete_editor_shortcut),
         (r#"^a clean machine$"#.into(), clean_machine),
-        (format!(r#"^the feed also offers the agents at version {Q}$"#), feed_offers_agents),
+        (
+            format!(r#"^an older installer left agent-kilo at version {Q} and node-runtime at version {Q} installed$"#),
+            older_install_with_kilo,
+        ),
         (format!(r#"^the feed also offers the Taco agent at version {Q}$"#), feed_offers_taco_agent),
         (format!(r#"^the feed also offers the rust workload at version {Q}$"#), feed_offers_rust),
         (format!(r#"^the feed also offers the Android app at version {Q} signed by {Q}$"#), feed_offers_android),
@@ -968,7 +993,6 @@ pub fn collection() -> Collection<InstallerWorld> {
         (format!(r#"^the device {Q} has the app {Q} signed by {Q}$"#), device_has_app),
         (r#"^adb is not installed$"#.into(), no_adb),
         (format!(r#"^the environment variable {Q} is set to {Q}$"#), env_is_set),
-        (format!(r#"^the feed offers the node runtime at version {Q}$"#), feed_replaced_node_runtime),
     ];
     for (pattern, run) in actions {
         c = c.given(None, re(&pattern), run).when(None, re(&pattern), run);
@@ -1021,7 +1045,6 @@ pub fn collection() -> Collection<InstallerWorld> {
         (format!(r#"^the command shim {Q} calls {Q}$"#), shim_runs),
         (format!(r#"^the file {Q} lists the (workload|package) {Q}$"#), config_lists),
         (format!(r#"^the file {Q} does not list the package {Q}$"#), config_lacks),
-        (format!(r#"^the (node|editor) settings have the agent kind {Q}$"#), settings_have_kind),
         (
             format!(r#"^the (node|editor) settings have the Taco agent kind with the arguments {Q}$"#),
             settings_have_taco_kind,
@@ -1034,7 +1057,6 @@ pub fn collection() -> Collection<InstallerWorld> {
             format!(r#"^in the (node|editor) settings the agent kind {Q} does not have the variable {Q}$"#),
             kind_lacks_env,
         ),
-        (format!(r#"^the Kilo configuration names the server {Q} and the model {Q}$"#), kilo_config_names),
         (r#"^the Kilo configuration is gone$"#.into(), kilo_config_gone),
         (format!(r#"^the key {Q} is stored only in the machine settings$"#), key_stored_only_in_settings),
         (r#"^the rust-analyzer launcher (exists|does not exist)$"#.into(), rust_launcher),
@@ -1044,10 +1066,6 @@ pub fn collection() -> Collection<InstallerWorld> {
         (r#"^adb was asked only about the Taco app$"#.into(), only_taco_app_touched),
         (r#"^adb was not asked to uninstall anything$"#.into(), adb_not_asked_to_uninstall),
         (format!(r#"^the error does not contain {Q}$"#), error_lacks),
-        (
-            format!(r#"^in the (node|editor) settings the agent kind {Q} runs the node of node-runtime {Q}$"#),
-            kind_runs_node_from,
-        ),
     ];
     for (pattern, run) in thens {
         c = c.then(None, re(&pattern), run);

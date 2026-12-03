@@ -101,24 +101,6 @@ impl PackageSpec {
         }
     }
 
-    /// `node-runtime`: a stand-in `node` (`node.exe`).
-    pub fn node_runtime(version: &str) -> PackageSpec {
-        let mut p = PackageSpec::new("node-runtime", version);
-        p.files.push(program(if cfg!(windows) { "node.exe" } else { "node" }, "node", version));
-        p
-    }
-
-    /// `agent-kilo`: the script the agent entry names, and the package it needs.
-    pub fn agent(id: &str, version: &str) -> PackageSpec {
-        let script = match id {
-            "agent-kilo" => "node_modules/@kilocode/cli/bin/kilo",
-            other => panic!("no agent package {other}"),
-        };
-        let mut p = PackageSpec::new(id, version).depends(&["node-runtime"]);
-        p.files.push((script, format!("// {id} {version}\n").into_bytes(), false));
-        p
-    }
-
     /// `taco-agent`: a stand-in program of that name. It needs no other package.
     pub fn taco_agent(version: &str) -> PackageSpec {
         let mut p = PackageSpec::new("taco-agent", version);

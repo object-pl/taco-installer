@@ -118,8 +118,8 @@ pub enum EntryKind {
     Launcher,
     /// Start of the program at login: the HKCU `Run` key (Windows), a systemd user unit (Linux).
     Autostart,
-    /// An agent kind of the node: the `[agents.kinds.<name>]` entry of `machine.toml`, run by the node runtime of
-    /// the installer. `exe` is the agent's script, `args` follow it. See `agents`.
+    /// An agent kind of the node: the `[agents.kinds.<name>]` entry of `machine.toml`, run by the node with the
+    /// agent's own program. `exe` is that program, `args` follow it. See `agents`.
     Agent,
 }
 
