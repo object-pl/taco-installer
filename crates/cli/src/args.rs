@@ -68,11 +68,18 @@ pub enum Command {
         config: Option<PathBuf>,
         #[command(flatten)]
         kilo: KiloArgs,
+        #[command(flatten)]
+        taco: TacoArgs,
     },
     /// Change the server, model or key of the Kilo agent that is installed
     Kilo {
         #[command(flatten)]
         kilo: KiloArgs,
+    },
+    /// Change the provider, endpoint, model or key of the Taco agent that is installed
+    TacoAgent {
+        #[command(flatten)]
+        taco: TacoArgs,
     },
     /// Update installed packages (the installer updates itself first)
     Update {
@@ -142,6 +149,31 @@ pub struct KiloArgs {
     pub kilo_key_file: Option<PathBuf>,
 }
 
+/// What Taco's own agent needs: a provider, an endpoint and a model. A key is read from a variable or a file, never
+/// from the command line.
+#[derive(Args, Default, Clone)]
+pub struct TacoArgs {
+    /// `openai` (any OpenAI-compatible server with tool calling; the default) or `anthropic`
+    #[arg(long, value_name = "NAME")]
+    pub taco_provider: Option<String>,
+    /// Base address of the model server, for example http://192.0.2.10:8000/v1 (not needed for anthropic)
+    #[arg(long, value_name = "URL")]
+    pub taco_endpoint: Option<String>,
+    /// Model id the server knows (not needed for anthropic)
+    #[arg(long, value_name = "ID")]
+    pub taco_model: Option<String>,
+    /// Size of the model's window in tokens (the agent assumes 32768 without it)
+    #[arg(long, value_name = "N")]
+    pub taco_context_tokens: Option<u32>,
+    /// Name of an environment variable that holds the API key (stored in machine.toml, in the entry of the agent,
+    /// as TACO_AGENT_KEY, or as ANTHROPIC_API_KEY for the provider anthropic)
+    #[arg(long, value_name = "VAR", conflicts_with = "taco_key_file")]
+    pub taco_key_env: Option<String>,
+    /// File whose first line is the API key (stored the same way)
+    #[arg(long, value_name = "FILE")]
+    pub taco_key_file: Option<PathBuf>,
+}
+
 /// The engine options for these arguments, without the saved settings.
 pub fn options_without_saved(g: &Global) -> Options {
     Options {
@@ -155,6 +187,7 @@ pub fn options_without_saved(g: &Global) -> Options {
         proxy: g.proxy.clone(),
         cancel: None,
         kilo: None,
+        taco_agent: None,
         adb: None,
     }
 }

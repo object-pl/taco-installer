@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use time::OffsetDateTime;
 
-use crate::agents::{self, AgentContext, KiloChoice};
+use crate::agents::{self, AgentContext, KiloChoice, TacoChoice};
 use crate::archive::{self, Format};
 use crate::config::InstallConfig;
 use crate::download::Http;
@@ -55,6 +55,8 @@ pub struct Options {
     pub cancel: Option<Arc<AtomicBool>>,
     /// The server and model for the Kilo agent (and a key), as the window or the command line collected them.
     pub kilo: Option<agents::KiloSetup>,
+    /// The provider, endpoint, model and key for Taco's agent.
+    pub taco_agent: Option<agents::TacoSetup>,
     /// The adb program for the Android app; without it the installer looks for one (see `android::find_adb`).
     pub adb: Option<PathBuf>,
 }
@@ -72,6 +74,7 @@ impl Default for Options {
             proxy: None,
             cancel: None,
             kilo: None,
+            taco_agent: None,
             adb: None,
         }
     }
@@ -226,6 +229,8 @@ pub struct Installer {
     lock: Option<File>,
     /// What the user chose for Kilo in this run, and the key if one was given (never written to `state.json`).
     kilo: Option<(KiloChoice, Option<String>)>,
+    /// The same for Taco's agent.
+    taco: Option<(TacoChoice, Option<String>)>,
 }
 
 impl Installer {
@@ -239,7 +244,8 @@ impl Installer {
         let state = State::load(&layout.state_file())?;
         let http = Http::configured(opts.proxy.as_deref(), opts.cancel.clone())?;
         let kilo = opts.kilo.as_ref().map(|k| (k.choice.clone(), k.key.clone().filter(|k| !k.is_empty())));
-        Ok(Installer { layout, opts, state, http, reporter: Box::new(|_| {}), lock: None, kilo })
+        let taco = opts.taco_agent.as_ref().map(|k| (k.choice.clone(), k.key.clone().filter(|k| !k.is_empty())));
+        Ok(Installer { layout, opts, state, http, reporter: Box::new(|_| {}), lock: None, kilo, taco })
     }
 
     pub fn set_reporter(&mut self, reporter: Reporter) {
@@ -331,6 +337,8 @@ impl Installer {
                 .collect(),
             kilo: self.kilo.as_ref().map(|(c, _)| c.clone()).or_else(|| state.kilo.clone()),
             kilo_key: self.kilo.as_ref().and_then(|(_, k)| k.clone()),
+            taco: self.taco.as_ref().map(|(c, _)| c.clone()).or_else(|| state.taco_agent.clone()),
+            taco_key: self.taco.as_ref().and_then(|(_, k)| k.clone()),
         }
     }
 
@@ -358,6 +366,17 @@ impl Installer {
     /// Whether Kilo has a server and a model, from this run or from an earlier one.
     pub fn kilo_choice(&self) -> Option<KiloChoice> {
         self.kilo.as_ref().map(|(c, _)| c.clone()).or_else(|| self.state.kilo.clone())
+    }
+
+    /// The provider, endpoint and model for Taco's agent, with a key if the user gives one. Takes effect when
+    /// `taco-agent` is installed or updated in this run, or through [`Installer::reconfigure_taco`].
+    pub fn set_taco(&mut self, choice: TacoChoice, key: Option<String>) {
+        self.taco = Some((choice, key.filter(|k| !k.is_empty())));
+    }
+
+    /// Whether Taco's agent has what it needs, from this run or from an earlier one.
+    pub fn taco_choice(&self) -> Option<TacoChoice> {
+        self.taco.as_ref().map(|(c, _)| c.clone()).or_else(|| self.state.taco_agent.clone())
     }
 
     // ---- the feed ----
@@ -521,6 +540,9 @@ impl Installer {
         if stage.iter().any(|p| p.id == "agent-kilo") && self.kilo_choice().is_none() {
             return Err(Error::KiloNeeded);
         }
+        if stage.iter().any(|p| p.id == agents::TACO_PACKAGE) && self.taco_choice().is_none() {
+            return Err(Error::TacoNeeded);
+        }
         // Before anything is downloaded: the editor that is running has to be closed first.
         self.ensure_editor_closed(stage.iter().map(|p| p.id.as_str()))?;
         let mut staged: Vec<Staged> = Vec::new();
@@ -638,6 +660,9 @@ impl Installer {
         let mut next = self.state.clone();
         if let Some((choice, _)) = &self.kilo {
             next.kilo = Some(choice.clone());
+        }
+        if let Some((choice, _)) = &self.taco {
+            next.taco_agent = Some(choice.clone());
         }
         let mut changes = Vec::new();
         let mut dropped: Vec<(String, Version)> = Vec::new();
@@ -1011,6 +1036,29 @@ impl Installer {
         self.save()
     }
 
+    /// Changes the provider, endpoint, model and key of Taco's agent that is installed, and writes its entries again.
+    pub fn reconfigure_taco(&mut self, choice: TacoChoice, key: Option<String>) -> Result<()> {
+        self.lock()?;
+        let inst = self
+            .state
+            .packages
+            .get(agents::TACO_PACKAGE)
+            .cloned()
+            .ok_or_else(|| Error::NotInstalled(agents::TACO_PACKAGE.to_string()))?;
+        self.set_taco(choice.clone(), key);
+        let mut next = self.state.clone();
+        next.taco_agent = Some(choice);
+        let dir = self.layout.package_dir(agents::TACO_PACKAGE, &inst.current.version);
+        let warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
+        let applied =
+            entries::apply(&self.ctx_with(&warn, &self.agent_context_of(&next)), &dir, &inst.current.entries)?;
+        if let Some(i) = next.packages.get_mut(agents::TACO_PACKAGE) {
+            i.current.applied = applied;
+        }
+        self.state = next;
+        self.save()
+    }
+
     // ---- the Android app ----
 
     /// The Android app of the feed, downloaded and checked, as `cache/taco-android-<version>.apk`. The file stays
@@ -1232,6 +1280,7 @@ impl Installer {
                 .map(|(id, _)| id.clone())
                 .collect(),
             kilo: self.state.kilo.clone(),
+            taco_agent: self.state.taco_agent.clone(),
         }
     }
 }

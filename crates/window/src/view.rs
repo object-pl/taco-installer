@@ -830,6 +830,67 @@ fn modify(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
         ));
     }
 
+    // Taco's agent: provider, endpoint and model are asked the same way before anything starts.
+    let mut taco_fields: Vec<Element> = Vec::new();
+    if vm.needs_taco {
+        let config = vm
+            .snapshot
+            .as_ref()
+            .and_then(|s| taco_installer_engine::Layout::detect(Some(&s.root)).ok())
+            .map(|l| l.config_dir)
+            .unwrap_or_default();
+        let field = |cx: &mut Cx,
+                     id: &'static str,
+                     label: &str,
+                     placeholder: &str,
+                     state: &Entity<taco_ui::widgets::InputState>| {
+            div().row().items_center().gap(GAP).child(plain(cx, label)).child(
+                taco_ui::widgets::input(cx, Id::new(id), label, placeholder, state, InputHooks::default()).grow(1.0),
+            )
+        };
+        taco_fields.push(plain(
+            cx,
+            "Taco agent: it talks to an OpenAI-compatible server with tool calling, or to the Anthropic API.",
+        ));
+        taco_fields.push(field(cx, "taco-provider", "Taco agent provider", "openai or anthropic", &app.taco_provider));
+        taco_fields.push(field(
+            cx,
+            "taco-endpoint",
+            "Taco agent server address",
+            "http://192.0.2.10:8000/v1",
+            &app.taco_endpoint,
+        ));
+        taco_fields.push(field(
+            cx,
+            "taco-model",
+            "Taco agent model id",
+            "the model id the server knows",
+            &app.taco_model,
+        ));
+        taco_fields.push(field(
+            cx,
+            "taco-context",
+            "Taco agent context tokens (optional)",
+            "32768 if left empty",
+            &app.taco_context,
+        ));
+        taco_fields.push(field(
+            cx,
+            "taco-key",
+            "Taco agent API key (optional)",
+            "leave empty if the server needs none",
+            &app.taco_key,
+        ));
+        taco_fields.push(muted(
+            cx,
+            format!(
+                "The address, model and context size are written as options of [agents.kinds.taco] in machine.toml in {} and {}. A key is stored only in the env table of that entry, as plain text, and it is shown as typed here. The anthropic provider needs no address or model.",
+                config.join("node").display(),
+                config.display()
+            ),
+        ));
+    }
+
     let nothing_installed = vm.snapshot.as_ref().is_none_or(|s| s.installed.is_empty());
     let location = if nothing_installed {
         let state = app.root;
@@ -872,6 +933,30 @@ fn modify(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
                     }
                 }
             }
+            if a.with(cx, |m| m.needs_taco()) {
+                let (provider, url, model, context, key) = (
+                    cx.read(&a.taco_provider, |s| s.text.clone()),
+                    cx.read(&a.taco_endpoint, |s| s.text.clone()),
+                    cx.read(&a.taco_model, |s| s.text.clone()),
+                    cx.read(&a.taco_context, |s| s.text.trim().to_string()),
+                    cx.read(&a.taco_key, |s| s.text.trim().to_string()),
+                );
+                let tokens = if context.is_empty() { Ok(None) } else { context.parse::<u32>().map(Some) };
+                let Ok(tokens) = tokens else {
+                    a.with(cx, |m| m.say("The Taco agent context size must be a whole number of tokens."));
+                    return;
+                };
+                match taco_installer_engine::TacoChoice::new(&provider, &url, &model, tokens) {
+                    Ok(choice) => {
+                        let key = (!key.is_empty()).then_some(key);
+                        a.with(cx, |m| m.set_taco(taco_installer_engine::TacoSetup { choice, key }));
+                    }
+                    Err(e) => {
+                        a.with(cx, |m| m.say(format!("The Taco agent needs a server and a model first: {e}")));
+                        return;
+                    }
+                }
+            }
             let started = a.with(cx, |m| m.apply_modify(root));
             if started {
                 a.go(cx, Screen::Progress);
@@ -900,6 +985,7 @@ fn modify(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
         .border(t.line)
         .children(lines)
         .children(kilo_fields)
+        .children(taco_fields)
         .child(location)
         .child(buttons.mt(4.0))
         .access(Access::new(Role::Group).label("What this change does"));

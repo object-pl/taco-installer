@@ -29,6 +29,7 @@ A **package** is one thing with a version, built for one platform:
 | `rust-analyzer` | the language server (MIT or Apache-2.0); a launcher `rust-analyzer` on the `PATH` | Windows, Linux |
 | `node-runtime` | Node.js (MIT): `node` only, no npm; the agents that are npm packages run on it | Windows, Linux |
 | `agent-kilo` | `@kilocode/cli` (MIT), with the address of an OpenAI-compatible server asked during setup | Windows, Linux |
+| `taco-agent` | Taco's own coding agent (MIT, one program, built from `crates/taco-agent` of `taco-editor`), with provider, endpoint and model asked during setup | Windows, Linux |
 | module packs | `.taco` files of phase 11 (languages, modules with code) | wherever the module says |
 
 A **workload** is a named set of packages, as in Visual Studio. The user ticks workloads and can then
@@ -39,7 +40,7 @@ change single packages on the "Individual components" tab:
   laptop).
 - **Rust**: `rust-analyzer`. After the install it looks for `cargo` (in the `PATH` and in `CARGO_HOME/bin`) and, when
   there is none, says how to get `rustup`. It does not install `rustup` or `cargo`.
-- **Agents**: `node-runtime` and `agent-kilo`; the user can untick Kilo on the
+- **Agents**: `node-runtime`, `agent-kilo` and `taco-agent`; the user can untick Kilo on the
   "Individual components" tab. The installer writes the `[agents.kinds.*]` entries of `machine.toml`, see
   "Agents" below.
 - **Tablet or phone**: `taco-android`, installed from the desktop over `adb` on a device that is connected, see
@@ -89,6 +90,14 @@ are written to `<settings folder>/agents/kilo/kilo.json` together with the envir
 check). No key is stored unless the user gives one (`--kilo-key-env`, `--kilo-key-file`, or the key field of the
 window); it goes into the `env` table of the entry as `TACO_KILO_API_KEY`, which `kilo.json` refers to, and nowhere
 else; the window says in which files. `taco-installer kilo` changes the server, the model or the key later.
+
+`taco-agent` needs neither Node.js nor a configuration file. The entry's `program` is the binary of the package and its
+`args` are `--endpoint`, `--model`, `--context-tokens` and, for the provider `anthropic`, `--provider anthropic`. The
+window and the command line (`--taco-provider`, `--taco-endpoint`, `--taco-model`, `--taco-context-tokens`) ask for
+them; the provider is `openai` unless told, and an `openai` endpoint and model have no default. A key (`--taco-key-env`,
+`--taco-key-file`, or the key field) goes into the `env` table of the entry only, as `TACO_AGENT_KEY` or, for
+`anthropic`, `ANTHROPIC_API_KEY`, and is not carried over to another provider. `taco-installer taco-agent` changes the
+choice later.
 
 ### The Android app
 

@@ -625,6 +625,19 @@ step!(feed_offers_agents, |w, a| {
     });
 });
 
+// Taco's agent: one program that needs no runtime, added to the agents workload.
+step!(feed_offers_taco_agent, |w, a| {
+    let version = a[0].to_string();
+    w.republish(None, |s| {
+        s.packages.retain(|p| p.id != "taco-agent");
+        s.packages.push(PackageSpec::taco_agent(&version));
+        match s.workloads.iter_mut().find(|(id, _)| id == "agents") {
+            Some((_, packages)) => packages.push("taco-agent".into()),
+            None => s.workloads.push(("agents".into(), vec!["taco-agent".into()])),
+        }
+    });
+});
+
 step!(feed_offers_rust, |w, a| {
     let p = PackageSpec::rust_analyzer(&a[0]);
     w.republish(None, |s| {
@@ -763,6 +776,25 @@ step!(settings_have_kind, |w, a| {
     let script = kind["args"][0].as_str().unwrap_or("");
     assert!(script.contains("node_modules"), "first argument is {script:?}");
     assert!(std::path::Path::new(script).is_file(), "{script} does not exist");
+});
+
+step!(settings_have_taco_kind, |w, a| {
+    let path = settings_path(w, &a[0]);
+    let doc = parse_toml(&path);
+    let Some(kind) = kind_of(&doc, "taco") else {
+        panic!(
+            "no [agents.kinds.taco] in {}:
+{}",
+            path.display(),
+            read(&path)
+        );
+    };
+    let program = kind["program"].as_str().unwrap_or("");
+    let exe = if cfg!(windows) { "taco-agent.exe" } else { "taco-agent" };
+    assert!(program.ends_with(exe) && program.contains("taco-agent"), "program is {program:?}");
+    assert!(std::path::Path::new(program).is_file(), "{program} does not exist");
+    let args: Vec<&str> = kind["args"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    assert_eq!(args.join(" "), a[1], "the arguments of the entry");
 });
 
 step!(settings_lack_kind, |w, a| {
@@ -925,6 +957,7 @@ pub fn collection() -> Collection<InstallerWorld> {
         (r#"^the editor shortcut is deleted$"#.into(), delete_editor_shortcut),
         (r#"^a clean machine$"#.into(), clean_machine),
         (format!(r#"^the feed also offers the agents at version {Q}$"#), feed_offers_agents),
+        (format!(r#"^the feed also offers the Taco agent at version {Q}$"#), feed_offers_taco_agent),
         (format!(r#"^the feed also offers the rust workload at version {Q}$"#), feed_offers_rust),
         (format!(r#"^the feed also offers the Android app at version {Q} signed by {Q}$"#), feed_offers_android),
         (format!(r#"^the settings of the node hold {Q}$"#), node_settings_hold),
@@ -989,6 +1022,10 @@ pub fn collection() -> Collection<InstallerWorld> {
         (format!(r#"^the file {Q} lists the (workload|package) {Q}$"#), config_lists),
         (format!(r#"^the file {Q} does not list the package {Q}$"#), config_lacks),
         (format!(r#"^the (node|editor) settings have the agent kind {Q}$"#), settings_have_kind),
+        (
+            format!(r#"^the (node|editor) settings have the Taco agent kind with the arguments {Q}$"#),
+            settings_have_taco_kind,
+        ),
         (format!(r#"^the (node|editor) settings do not have the agent kind {Q}$"#), settings_lack_kind),
         (format!(r#"^the (node|editor) settings contain {Q}$"#), settings_contain),
         (r#"^the (node|editor) settings file (exists|does not exist)$"#.into(), settings_file_exists),

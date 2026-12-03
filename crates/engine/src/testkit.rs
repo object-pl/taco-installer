@@ -119,6 +119,13 @@ impl PackageSpec {
         p
     }
 
+    /// `taco-agent`: a stand-in program of that name. It needs no other package.
+    pub fn taco_agent(version: &str) -> PackageSpec {
+        let mut p = PackageSpec::new("taco-agent", version);
+        p.files.push(program(if cfg!(windows) { "taco-agent.exe" } else { "taco-agent" }, "taco-agent", version));
+        p
+    }
+
     /// `rust-analyzer`: a stand-in program of that name.
     pub fn rust_analyzer(version: &str) -> PackageSpec {
         let mut p = PackageSpec::new("rust-analyzer", version);

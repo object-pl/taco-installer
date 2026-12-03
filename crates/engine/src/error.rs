@@ -62,6 +62,10 @@ pub enum Error {
         "agent-kilo needs the address of an OpenAI-compatible server and a model id (--kilo-url and --kilo-model, or the fields of the window)"
     )]
     KiloNeeded,
+    #[error(
+        "taco-agent needs the address of a model server and a model id (--taco-endpoint and --taco-model, or the fields of the window); provider anthropic needs neither"
+    )]
+    TacoNeeded,
     #[error("{0}")]
     Other(String),
 }

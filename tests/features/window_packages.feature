@@ -78,3 +78,38 @@ Feature: Android devices and the Kilo agent in the window
     And I wait until I see "Finished"
     Then the package "node-runtime" is installed at version "22.0.0"
     And the node settings do not have the agent kind "kilo"
+
+  Scenario: The Taco agent asks for a provider, an endpoint and a model before anything is installed
+    Given the feed also offers the Taco agent at version "0.7.0"
+    And the window is open
+    When I wait until I see "Feed of stable"
+    And I select the tab "Modify"
+    And I select the tab "Individual components"
+    And I tick "taco-agent"
+    Then I see "Taco agent"
+    And I see "Taco agent provider"
+    When I press "Install"
+    Then I see "The Taco agent needs a server and a model first"
+    And the package "taco-agent" is not installed
+    When I type "http://192.0.2.10:8000/v1" into "Taco agent server address"
+    And I type "demo-model" into "Taco agent model id"
+    And I type "65536" into "Taco agent context tokens (optional)"
+    And I press "Install"
+    And I wait until I see "Finished"
+    Then the package "taco-agent" is installed at version "0.7.0"
+    And the node settings have the Taco agent kind with the arguments "--endpoint http://192.0.2.10:8000/v1 --model demo-model --context-tokens 65536"
+    And the package "node-runtime" is not installed
+
+  Scenario: The Taco agent context size must be a number
+    Given the feed also offers the Taco agent at version "0.7.0"
+    And the window is open
+    When I wait until I see "Feed of stable"
+    And I select the tab "Modify"
+    And I select the tab "Individual components"
+    And I tick "taco-agent"
+    And I type "http://192.0.2.10:8000/v1" into "Taco agent server address"
+    And I type "demo-model" into "Taco agent model id"
+    And I type "many" into "Taco agent context tokens (optional)"
+    And I press "Install"
+    Then I see "must be a whole number of tokens"
+    And the package "taco-agent" is not installed

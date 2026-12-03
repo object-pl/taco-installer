@@ -7,11 +7,13 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use args::{AndroidCommand, Cli, Command, Global, KiloArgs, options, options_without_saved};
+use args::{AndroidCommand, Cli, Command, Global, KiloArgs, TacoArgs, options, options_without_saved};
 use clap::Parser;
 use taco_installer_engine::android::{self, AppResult, DeviceState};
 use taco_installer_engine::job::{self, Job, Outcome};
-use taco_installer_engine::{Error, Event, Feed, InstallConfig, Installer, KiloChoice, WINDOW_NAME, host_triple};
+use taco_installer_engine::{
+    Error, Event, Feed, InstallConfig, Installer, KiloChoice, TacoChoice, WINDOW_NAME, host_triple,
+};
 
 /// The server, model and key given on the command line. `Ok(None)` when none of them is given. The key is read
 /// from the variable or the file the options name, and is never printed.
@@ -33,6 +35,40 @@ fn kilo_from_args(a: &KiloArgs) -> Result<Option<(Option<KiloChoice>, Option<Str
     Ok(if choice.is_none() && key.is_none() { None } else { Some((choice, key)) })
 }
 
+/// The key named by a variable or a file, never printed. The first line of a file, trimmed; empty is no key.
+fn read_key(env: &Option<String>, file: &Option<std::path::PathBuf>) -> Result<Option<String>> {
+    Ok(match (env, file) {
+        (Some(var), _) => Some(std::env::var(var).with_context(|| format!("the variable {var} is not set"))?),
+        (None, Some(file)) => {
+            let text = std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
+            Some(text.lines().next().unwrap_or("").trim().to_string())
+        }
+        (None, None) => None,
+    }
+    .filter(|k| !k.is_empty()))
+}
+
+/// The provider, endpoint, model and key given on the command line. `Ok(None)` when none is given. A key alone
+/// is fine: it goes to the choice that is there already.
+fn taco_from_args(a: &TacoArgs) -> Result<Option<(Option<TacoChoice>, Option<String>)>> {
+    let key = read_key(&a.taco_key_env, &a.taco_key_file)?;
+    let any = a.taco_provider.is_some()
+        || a.taco_endpoint.is_some()
+        || a.taco_model.is_some()
+        || a.taco_context_tokens.is_some();
+    let choice = if any {
+        Some(TacoChoice::new(
+            a.taco_provider.as_deref().unwrap_or(""),
+            a.taco_endpoint.as_deref().unwrap_or(""),
+            a.taco_model.as_deref().unwrap_or(""),
+            a.taco_context_tokens,
+        )?)
+    } else {
+        None
+    };
+    Ok(if choice.is_none() && key.is_none() { None } else { Some((choice, key)) })
+}
+
 fn at_terminal() -> bool {
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
@@ -44,6 +80,32 @@ fn ask_line(question: &str) -> Option<String> {
     match std::io::stdin().lock().read_line(&mut line) {
         Ok(n) if n > 0 => Some(line.trim().to_string()),
         _ => None,
+    }
+}
+
+/// Asks for the provider, the endpoint and the model of the Taco agent at a terminal.
+fn ask_taco() -> Option<TacoChoice> {
+    eprintln!(
+        "The Taco agent talks to an OpenAI-compatible server with tool calling (a vLLM or Ollama on your network),"
+    );
+    eprintln!(
+        "or to the Anthropic API (provider anthropic). A key is not asked for; give one with --taco-key-env or --taco-key-file."
+    );
+    let provider = ask_line("Provider, openai or anthropic (empty: openai): ")?;
+    let anthropic = provider.eq_ignore_ascii_case("anthropic");
+    let (url_question, model_question) = if anthropic {
+        ("Address of the API (empty: the agent's default): ", "Model id (empty: the agent's default): ")
+    } else {
+        ("Address of the server (for example http://192.0.2.10:8000/v1): ", "Model id: ")
+    };
+    let url = ask_line(url_question)?;
+    let model = ask_line(model_question)?;
+    match TacoChoice::new(&provider, &url, &model, None) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            eprintln!("{e}");
+            None
+        }
     }
 }
 
@@ -166,17 +228,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let feed = installer.fetch_feed()?;
             print_available(&installer, &feed);
         }
-        Command::Install { workloads, packages, config, kilo } => {
+        Command::Install { workloads, packages, config, kilo, taco } => {
             let (mut workloads, mut packages) = (workloads, packages);
             let mut opts = options_without_saved(g);
             let mut kilo_choice = None;
             let given = kilo_from_args(&kilo)?;
+            let mut taco_choice = None;
+            let taco_given = taco_from_args(&taco)?;
             if let Some(path) = config {
                 let text = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
                 let c = InstallConfig::parse(&text)?;
                 workloads.extend(c.workloads);
                 packages.extend(c.packages);
                 kilo_choice = c.kilo;
+                taco_choice = c.taco_agent;
                 if opts.channel.is_none() {
                     opts.channel = Some(c.channel);
                 }
@@ -195,6 +260,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if let Some(c) = &choice {
                 installer.set_kilo(c.clone(), key.clone());
             }
+            let taco_key = taco_given.as_ref().and_then(|(_, k)| k.clone());
+            let taco_now = taco_given
+                .and_then(|(c, _)| c)
+                .or(taco_choice)
+                .or_else(|| taco_key.as_ref().and_then(|_| installer.taco_choice()));
+            if let Some(c) = &taco_now {
+                installer.set_taco(c.clone(), taco_key.clone());
+            }
             let job = Job::Install { workloads, packages };
             let out = loop {
                 match run_job(g, &mut installer, None, &job) {
@@ -208,6 +281,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
                             None => return Err(e),
                         }
                     }
+                    Err(e)
+                        if matches!(e.downcast_ref::<Error>(), Some(Error::TacoNeeded))
+                            && at_terminal()
+                            && !g.quiet =>
+                    {
+                        match ask_taco() {
+                            Some(c) => installer.set_taco(c, taco_key.clone()),
+                            None => return Err(e),
+                        }
+                    }
                     other => break other?,
                 }
             };
@@ -217,6 +300,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 && !out.changes.iter().any(|c| c.id == "agent-kilo")
             {
                 installer.reconfigure_kilo(c, key)?;
+            }
+            if let Some(c) = taco_now
+                && installer.state().packages.contains_key("taco-agent")
+                && !out.changes.iter().any(|c| c.id == "taco-agent")
+            {
+                installer.reconfigure_taco(c, taco_key)?;
             }
             if out.changes.is_empty() && !g.quiet {
                 println!("everything asked for is installed already");
@@ -288,6 +377,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
             installer.reconfigure_kilo(choice, key)?;
             if !g.quiet {
                 println!("the Kilo agent now uses the server in the entries of machine.toml");
+            }
+        }
+        Command::TacoAgent { taco } => {
+            let Some((choice, key)) = taco_from_args(&taco)? else {
+                bail!(
+                    "give --taco-endpoint and --taco-model (and --taco-provider), or --taco-key-env / --taco-key-file"
+                );
+            };
+            let mut installer = open(g)?;
+            let choice = choice
+                .or_else(|| installer.taco_choice())
+                .context("nothing is set yet: give --taco-endpoint and --taco-model")?;
+            installer.reconfigure_taco(choice, key)?;
+            if !g.quiet {
+                println!("the Taco agent now uses the settings in the entries of machine.toml");
             }
         }
         Command::Android { command } => return android_command(g, command),
