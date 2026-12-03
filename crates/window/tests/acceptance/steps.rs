@@ -343,6 +343,87 @@ step!(design_system, |w, _a| {
     assert!(families.iter().any(|f| f.starts_with("Phosphor")), "no Phosphor icons: {families:?}");
 });
 
+// ---- Packages: the Android devices and the Kilo fields ----
+
+step!(feed_offers_android, |w, a| {
+    let p = PackageSpec::android(&a[0], &a[1]);
+    w.republish(|s| s.packages.push(p));
+});
+
+step!(feed_offers_agents, |w, a| {
+    let version = a[0].to_string();
+    w.republish(|s| {
+        s.packages.push(PackageSpec::node_runtime("22.0.0"));
+        s.packages.push(PackageSpec::agent("agent-claude-code", &version));
+        s.packages.push(PackageSpec::agent("agent-kilo", &version));
+        s.workloads
+            .push(("agents".into(), vec!["node-runtime".into(), "agent-claude-code".into(), "agent-kilo".into()]));
+    });
+});
+
+/// The stand-in adb of `crates/cli/examples/fake_adb.rs`, built when it is not there.
+fn fake_adb_exe() -> std::path::PathBuf {
+    if let Some(p) = std::env::var_os("TACO_FAKE_ADB") {
+        return p.into();
+    }
+    let name = if cfg!(windows) { "fake_adb.exe" } else { "fake_adb" };
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("target"));
+    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let path = target.join(profile).join("examples").join(name);
+    if !path.is_file() {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let mut build = std::process::Command::new(cargo);
+        build.args(["build", "-p", "taco-installer", "--example", "fake_adb"]);
+        if !cfg!(debug_assertions) {
+            build.arg("--release");
+        }
+        assert!(build.status().expect("cargo runs").success(), "cargo build --example fake_adb failed");
+    }
+    path
+}
+
+fn fake_adb_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("FAKE_ADB_DIR").expect("main sets FAKE_ADB_DIR"))
+}
+
+step!(fake_adb_with_device, |w, a| {
+    let dir = fake_adb_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut devices = std::fs::read_to_string(dir.join("devices.txt")).unwrap_or_default();
+    devices.push_str(&format!("{} {} {}\n", &a[0], &a[1], &a[2]));
+    std::fs::write(dir.join("devices.txt"), devices).unwrap();
+    w.adb = Some(fake_adb_exe());
+});
+
+step!(device_has_app, |_w, a| {
+    let dir = fake_adb_dir();
+    std::fs::write(dir.join(format!("{}.app", &a[0])), format!("signer={} version={}", &a[2], &a[1])).unwrap();
+});
+
+step!(device_has_version, |_w, a| {
+    let text = std::fs::read_to_string(fake_adb_dir().join(format!("{}.app", &a[0]))).unwrap_or_default();
+    assert!(text.contains(&format!("version={}", &a[1])), "the app on {} says {text:?}", &a[0]);
+    assert!(text.contains(&format!("signer={}", &a[2])), "the app on {} says {text:?}", &a[0]);
+});
+
+step!(device_has_no_app, |_w, a| {
+    assert!(!fake_adb_dir().join(format!("{}.app", &a[0])).exists(), "the app is on {}", &a[0]);
+});
+
+step!(node_settings_have_kind, |w, a| {
+    let path = w.config_dir().join("node").join("machine.toml");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(text.contains(&format!("[agents.kinds.{}]", &a[0])), "{} says:\n{text}", path.display());
+});
+
+step!(node_settings_lack_kind, |w, a| {
+    let path = w.config_dir().join("node").join("machine.toml");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(!text.contains(&format!("[agents.kinds.{}]", &a[0])), "{} says:\n{text}", path.display());
+});
+
 pub fn collection() -> Collection<WindowWorld> {
     let mut c = Collection::new();
     let both: Vec<(String, Run)> = vec![
@@ -355,6 +436,10 @@ pub fn collection() -> Collection<WindowWorld> {
         (format!(r#"^the preview feed offers the editor workload at version {Q}$"#), feed_preview),
         (format!(r#"^the feed also offers the big package {Q}, which downloads slowly$"#), feed_big_package),
         (format!(r#"^the checksum of {Q} in the feed is wrong$"#), feed_wrong_checksum),
+        (format!(r#"^the feed also offers the Android app at version {Q} signed by {Q}$"#), feed_offers_android),
+        (format!(r#"^the feed also offers the agents at version {Q}$"#), feed_offers_agents),
+        (format!(r#"^a fake adb sees the device {Q} in the state {Q} named {Q}$"#), fake_adb_with_device),
+        (format!(r#"^the device {Q} has the app {Q} signed by {Q}$"#), device_has_app),
         (r#"^the editor workload is installed$"#.into(), workload_installed),
         (format!(r#"^the editor of version {Q} is running$"#), editor_running),
         (r#"^the editor is closed$"#.into(), editor_closed),
@@ -385,6 +470,10 @@ pub fn collection() -> Collection<WindowWorld> {
         (format!(r#"^the package {Q} is installed at version {Q}$"#), installed_at),
         (format!(r#"^the package {Q} is not installed$"#), not_installed),
         (format!(r#"^the package {Q} is installed under {Q}$"#), installed_under),
+        (format!(r#"^the device {Q} has the app version {Q} signed by {Q}$"#), device_has_version),
+        (format!(r#"^the device {Q} has no app$"#), device_has_no_app),
+        (format!(r#"^the node settings have the agent kind {Q}$"#), node_settings_have_kind),
+        (format!(r#"^the node settings do not have the agent kind {Q}$"#), node_settings_lack_kind),
         (format!(r#"^the file {Q} of {Q} {Q} is the original$"#), file_is_original),
         (r#"^the accessibility audit is clean$"#.into(), audit_clean),
         (format!(r#"^the saved settings have the (channel|proxy) {Q}$"#), settings_have),

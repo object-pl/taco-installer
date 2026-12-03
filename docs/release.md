@@ -86,3 +86,18 @@ of `taco-editor` picks the installer up the next time it publishes the stable ch
 
 Preview: nothing to do. `gh workflow run release.yml --ref <branch>` publishes the preview of a branch at once and
 replaces the shared preview until the next night.
+
+## Other packages in the feed
+
+The feed that the installer reads has more than the installer block: `taco-editor`, `taco-node`, `taco-android`, and since phase I3
+`rust-analyzer`, `node-runtime`, `agent-claude-code` and `agent-kilo`. This repository publishes none of them. The release workflow of
+`taco-editor` builds the last four from pinned upstream artefacts and publishes them as Taco-built archives; the pins, their checksums,
+the licences and the way to change a pin are in `docs/release.md` of `taco-editor`. The installer therefore always downloads from the
+release of Taco and checks the checksum of the signed feed; it does not fetch anything from the upstream projects and does not run npm.
+
+The version of such a package follows upstream (`rust-analyzer` uses the date of its release, which is not semver: the installer then
+treats any other version as an update, including an older one).
+
+The installer supplies the system entries of these packages itself (`entries::default_entries`), because feeds of version 1 have a closed
+list of entry kinds and an older installer fails on a kind it does not know: the launcher `rust-analyzer`, and the `agent` entries that
+write `[agents.kinds.*]` into `machine.toml`.

@@ -45,6 +45,9 @@ pub fn new_shell(options: Options) -> Window {
         modify_tabs: cx.new_entity(TabsState { active: "workloads".into() }),
         proxy: cx.new_entity(InputState::new(&saved_proxy)),
         root: cx.new_entity(InputState::new("")),
+        kilo_url: cx.new_entity(InputState::new("")),
+        kilo_model: cx.new_entity(InputState::new("")),
+        kilo_key: cx.new_entity(InputState::new("")),
         scroll: std::array::from_fn(|_| cx.new_entity(Scroll::default())),
     };
     let ui = Ui::new(cx, default_keymap(), TITLE);

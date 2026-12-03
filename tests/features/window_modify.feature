@@ -31,15 +31,15 @@ Feature: The Modify screen
     And the package "taco-editor" is not installed
 
   Scenario: A component that another one needs is shown as a dependency
-    Given the feed also offers "agent-kilo" at version "1.0.0" depending on "taco-node"
+    Given the feed also offers "example-tool" at version "1.0.0" depending on "taco-node"
     And the window is open
     When I wait until I see "Feed of stable"
     And I select the tab "Available"
-    And I press "Install agent-kilo"
+    And I press "Install example-tool"
     Then the tab "Modify" is selected
     And I see "taco-node 1.0.0"
     And I see "needed by another package"
-    And I see "agent-kilo 1.0.0"
+    And I see "example-tool 1.0.0"
 
   Scenario: Unticking an installed component removes it
     Given the editor workload is installed

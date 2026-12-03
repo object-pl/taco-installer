@@ -13,6 +13,9 @@ pub struct InstallConfig {
     /// Packages that were chosen one by one, not through a workload. Dependencies are not listed.
     #[serde(default)]
     pub packages: Vec<String>,
+    /// The server and model of the Kilo agent, when it is installed. The key is never exported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kilo: Option<crate::agents::KiloChoice>,
 }
 
 impl InstallConfig {
@@ -46,6 +49,7 @@ mod tests {
             channel: "stable".into(),
             workloads: vec!["editor".into()],
             packages: vec!["agent-kilo".into()],
+            kilo: Some(crate::agents::KiloChoice::new("http://192.0.2.10:8000/v1", "demo").unwrap()),
         };
         assert_eq!(InstallConfig::parse(&c.to_json()).unwrap(), c);
     }

@@ -7,10 +7,60 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use args::{AndroidCommand, Cli, Command, Global, options, options_without_saved};
+use args::{AndroidCommand, Cli, Command, Global, KiloArgs, options, options_without_saved};
 use clap::Parser;
+use taco_installer_engine::android::{self, AppResult, DeviceState};
 use taco_installer_engine::job::{self, Job, Outcome};
-use taco_installer_engine::{Error, Event, Feed, InstallConfig, Installer, WINDOW_NAME, host_triple};
+use taco_installer_engine::{Error, Event, Feed, InstallConfig, Installer, KiloChoice, WINDOW_NAME, host_triple};
+
+/// The server, model and key given on the command line. `Ok(None)` when none of them is given. The key is read
+/// from the variable or the file the options name, and is never printed.
+fn kilo_from_args(a: &KiloArgs) -> Result<Option<(Option<KiloChoice>, Option<String>)>> {
+    let key = match (&a.kilo_key_env, &a.kilo_key_file) {
+        (Some(var), _) => Some(std::env::var(var).with_context(|| format!("the variable {var} is not set"))?),
+        (None, Some(file)) => {
+            let text = std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
+            Some(text.lines().next().unwrap_or("").trim().to_string())
+        }
+        (None, None) => None,
+    }
+    .filter(|k| !k.is_empty());
+    let choice = match (&a.kilo_url, &a.kilo_model) {
+        (Some(url), Some(model)) => Some(KiloChoice::new(url, model)?),
+        (None, None) => None,
+        _ => bail!("--kilo-url and --kilo-model go together"),
+    };
+    Ok(if choice.is_none() && key.is_none() { None } else { Some((choice, key)) })
+}
+
+fn at_terminal() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+fn ask_line(question: &str) -> Option<String> {
+    eprint!("{question}");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    match std::io::stdin().lock().read_line(&mut line) {
+        Ok(n) if n > 0 => Some(line.trim().to_string()),
+        _ => None,
+    }
+}
+
+/// Asks for the server and the model of Kilo at a terminal.
+fn ask_kilo() -> Option<KiloChoice> {
+    eprintln!("The Kilo agent talks to an OpenAI-compatible server (for example a vLLM or Ollama on your network).");
+    eprintln!("No key is asked for; give one with --kilo-key-env or --kilo-key-file if the server needs it.");
+    let url = ask_line("Address of the server (for example http://192.0.2.10:8000/v1): ")?;
+    let model = ask_line("Model id: ")?;
+    match KiloChoice::new(&url, &model) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            eprintln!("{e}");
+            None
+        }
+    }
+}
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -116,14 +166,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let feed = installer.fetch_feed()?;
             print_available(&installer, &feed);
         }
-        Command::Install { workloads, packages, config } => {
+        Command::Install { workloads, packages, config, kilo } => {
             let (mut workloads, mut packages) = (workloads, packages);
             let mut opts = options_without_saved(g);
+            let mut kilo_choice = None;
+            let given = kilo_from_args(&kilo)?;
             if let Some(path) = config {
                 let text = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
                 let c = InstallConfig::parse(&text)?;
                 workloads.extend(c.workloads);
                 packages.extend(c.packages);
+                kilo_choice = c.kilo;
                 if opts.channel.is_none() {
                     opts.channel = Some(c.channel);
                 }
@@ -134,7 +187,37 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut installer = Installer::open(taco_installer_engine::settings::with_saved(opts))?;
             let quiet = g.quiet;
             installer.set_reporter(Box::new(move |e| report(e, quiet)));
-            let out = run_job(g, &mut installer, None, &Job::Install { workloads, packages })?;
+            let key = given.as_ref().and_then(|(_, k)| k.clone());
+            let choice = given
+                .and_then(|(c, _)| c)
+                .or(kilo_choice)
+                .or_else(|| key.as_ref().and_then(|_| installer.kilo_choice()));
+            if let Some(c) = &choice {
+                installer.set_kilo(c.clone(), key.clone());
+            }
+            let job = Job::Install { workloads, packages };
+            let out = loop {
+                match run_job(g, &mut installer, None, &job) {
+                    Err(e)
+                        if matches!(e.downcast_ref::<Error>(), Some(Error::KiloNeeded))
+                            && at_terminal()
+                            && !g.quiet =>
+                    {
+                        match ask_kilo() {
+                            Some(c) => installer.set_kilo(c, key.clone()),
+                            None => return Err(e),
+                        }
+                    }
+                    other => break other?,
+                }
+            };
+            // An installed agent that this run did not touch gets the new server, model or key.
+            if let Some(c) = choice
+                && installer.state().packages.contains_key("agent-kilo")
+                && !out.changes.iter().any(|c| c.id == "agent-kilo")
+            {
+                installer.reconfigure_kilo(c, key)?;
+            }
             if out.changes.is_empty() && !g.quiet {
                 println!("everything asked for is installed already");
             }
@@ -194,10 +277,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("wrote {}", file.display());
             }
         }
-        Command::Android { command: AndroidCommand::Install { .. } } => {
-            eprintln!("android install is not available yet; it comes in phase I3 of the installer");
-            return Ok(ExitCode::FAILURE);
+        Command::Kilo { kilo } => {
+            let Some((choice, key)) = kilo_from_args(&kilo)? else {
+                bail!("give --kilo-url and --kilo-model, or --kilo-key-env / --kilo-key-file");
+            };
+            let mut installer = open(g)?;
+            let choice = choice
+                .or_else(|| installer.kilo_choice())
+                .context("no server is set yet: give --kilo-url and --kilo-model")?;
+            installer.reconfigure_kilo(choice, key)?;
+            if !g.quiet {
+                println!("the Kilo agent now uses the server in the entries of machine.toml");
+            }
         }
+        Command::Android { command } => return android_command(g, command),
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -221,4 +314,76 @@ fn print_available(installer: &Installer, feed: &Feed) {
         };
         println!("  {} {} - {state}", p.id, p.version);
     }
+}
+
+fn android_command(g: &Global, command: AndroidCommand) -> Result<ExitCode> {
+    let adb = android::find_adb()?;
+    match command {
+        AndroidCommand::List => {
+            let devices = adb.devices()?;
+            if devices.is_empty() {
+                println!("no device is connected");
+            }
+            for d in &devices {
+                let app = match (&d.state,) {
+                    (DeviceState::Ready,) => match adb.installed_version(&d.serial)? {
+                        Some(v) => format!("app {v}"),
+                        None => "app not installed".to_string(),
+                    },
+                    _ => format!("{:?}", d.state),
+                };
+                println!("{}  {app}", d.label());
+            }
+        }
+        AndroidCommand::Install { device, allow_uninstall } => {
+            let devices = adb.devices()?;
+            let target = android::choose_device(&devices, device.as_deref())?;
+            let mut installer = open(g)?;
+            let feed = installer.fetch_feed()?;
+            let offered = feed
+                .package(android::PACKAGE_ID)
+                .map(|p| p.version.clone())
+                .with_context(|| format!("the {} feed has no {} package", feed.channel, android::PACKAGE_ID))?;
+            let have = adb.installed_version(&target.serial)?;
+            if !g.quiet {
+                match &have {
+                    Some(v) => println!("{} has the app {v}; the feed has {offered}", target.label()),
+                    None => println!("{} has no Taco app yet; the feed has {offered}", target.label()),
+                }
+            }
+            let apk = installer.fetch_android_apk(&feed)?;
+            let mut confirm = |text: &str| {
+                eprintln!("{text}");
+                if allow_uninstall {
+                    eprintln!("--allow-uninstall is given: removing it.");
+                    return true;
+                }
+                if !at_terminal() {
+                    eprintln!("Not at a terminal: nothing was changed. Run again with --allow-uninstall to do it.");
+                    return false;
+                }
+                ask_line("Uninstall the old app and install this one? [y/N] ")
+                    .is_some_and(|a| a.eq_ignore_ascii_case("y") || a.eq_ignore_ascii_case("yes"))
+            };
+            let result = android::install_app(&adb, &target.serial, &apk.path, &mut confirm);
+            installer.discard_android_apk(&apk);
+            match result? {
+                AppResult::Installed { replaced_old_build } => {
+                    if !g.quiet {
+                        if replaced_old_build {
+                            println!("removed the old build and installed the app {}", apk.version);
+                        } else {
+                            println!("installed the app {} on {}", apk.version, target.label());
+                        }
+                        println!("{}", android::PAIRING_HINT);
+                    }
+                }
+                AppResult::Declined => {
+                    eprintln!("the app on the device was left as it is");
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }

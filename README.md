@@ -2,7 +2,7 @@
 
 Installer and package manager for [Taco](https://github.com/object-pl/taco-editor): the editor, its node, the agents, rust-analyzer, the Android app and modules. It installs, updates, modifies, repairs and removes them, from a window and from the command line. The design is in [DESIGN.md](DESIGN.md).
 
-Phases I1 and I2 are implemented: the engine, the command line, the window and the bootstrappers, for `taco-editor` and `taco-node` on Windows and Linux. The other packages and `android install` come in phase I3.
+Phases I1, I2 and I3 are implemented: the engine, the command line, the window and the bootstrappers, for `taco-editor`, `taco-node`, `rust-analyzer`, `node-runtime`, `agent-claude-code` and `agent-kilo` on Windows and Linux, and the Android app over adb. Modules (`.taco` files) come in phase I4.
 
 | Program | What it is |
 |---|---|
@@ -61,7 +61,10 @@ taco-installer rollback <package>
 taco-installer repair
 taco-installer uninstall [--all] [--remove-settings]
 taco-installer export taco.installconfig
-taco-installer android install      # not available yet, phase I3
+taco-installer install --package agent-kilo --kilo-url <url> --kilo-model <id> [--kilo-key-file <file>]
+taco-installer kilo [--kilo-url <url>] [--kilo-model <id>] [--kilo-key-file <file>]
+taco-installer android list
+taco-installer android install [--device <serial>] [--allow-uninstall]
 ```
 
 Options that every command, the window and the bootstrapper take:
@@ -87,7 +90,7 @@ The window saves the channel, the proxy and keeping downloads in `installer.json
 - `modify --remove <id>` removes a package and the dependencies that nothing else needs. It refuses to remove a package that another installed package depends on.
 - `repair` compares every file of the installed versions with the checksums kept at install time, downloads again what differs and makes the system entries again.
 - `uninstall` removes all packages, their system entries and the installer package. The settings (`%APPDATA%\Taco`, `~/.config/taco`, or `TACO_CONFIG_DIR`) and the keys of the group stay unless `--remove-settings` is given.
-- `export` writes the workloads, the single packages and the channel as JSON. `install --config` reads that file.
+- `export` writes the workloads, the single packages, the channel and the server and model of Kilo (never a key) as JSON. `install --config` reads that file.
 
 ### The editor is closed first
 
@@ -119,6 +122,33 @@ The feed may have an `installer` block with a version and, per platform, an arch
 
 A package archive is a `.zip` (Windows) or a `.tar.zst` (Linux) with the files at the top level. Entries that point outside the package folder, and links, are refused.
 
+## Packages
+
+The feed of `taco-editor` has these packages and workloads. `rust-analyzer`, `node-runtime`, `agent-claude-code` and `agent-kilo` are archives that the release workflow of `taco-editor` builds from pinned upstream artefacts (pins and checksums in `release/upstream.json` there), with their licences in `licenses/`; nothing runs npm on the user's machine.
+
+| Workload | Packages | What the installer does besides unpacking |
+|---|---|---|
+| `editor` | `taco-editor`, `taco-node` | Shortcut, launchers, autostart of the node. |
+| `node` | `taco-node` | Autostart of the node only. |
+| `rust` | `rust-analyzer` | A launcher `rust-analyzer` on the `PATH` (a link in `~/.local/bin`; on Windows `rust-analyzer.exe` in `<root>\bin`, because the editor and the node start it by name and Windows finds only `.exe`). Then it looks for `cargo` and says how to get `rustup` when there is none; it never installs them. |
+| `agents` | `node-runtime`, `agent-claude-code`, `agent-kilo` | The `[agents.kinds.claude]` and `[agents.kinds.kilo]` entries of `machine.toml`, see below. `node-runtime` is not put on the `PATH`. |
+| `tablet` | `taco-android` | Installed on a device with `taco-installer android install`, not unpacked. |
+
+### Agents and machine.toml
+
+An agent package declares an agent kind. The installer writes `[agents.kinds.<name>]` with `program` set to the `node` of `node-runtime` and `args` starting with the agent's script, into `<settings folder>/node/machine.toml` (read by the node program) and `<settings folder>/machine.toml` (read by the editor for the node it hosts). It edits the files with `toml_edit`, so comments, key order and every other table stay as written. An entry whose program is outside the install folder is the user's: it is kept, with a note, and never removed. A file that is not valid TOML is left alone and the install fails. Removing an agent removes only its entry (and a file that is empty afterwards); updating `node-runtime` writes the entries again for the new path. A node hosts agents only when `[agents.repos]` lists a repository; the installer does not write that table.
+
+Kilo needs an OpenAI-compatible server. `--kilo-url` and `--kilo-model` give it (the command line asks at a terminal when they are missing; the window shows the fields when Kilo is ticked on the Modify screen). They go to `<settings folder>/agents/kilo/kilo.json`, which the entry points at with `KILO_CONFIG`; `HOME` and `XDG_*` of the entry point below `<settings folder>/agents/kilo`, and the `KILO_*` switches turn off telemetry, session upload, the model list and the update check. Kilo downloads its provider package `@ai-sdk/openai-compatible` at its first start, so that start needs the Internet. No key is stored unless one is given: `--kilo-key-env <VAR>` reads it from an environment variable, `--kilo-key-file <file>` from the first line of a file (never from an argument). The key is written only to the `env` table of the entry as `TACO_KILO_API_KEY`, in plain text, in the two `machine.toml` files; `kilo.json` refers to it as `{env:TACO_KILO_API_KEY}`. `taco-installer kilo --kilo-url ... --kilo-model ... --kilo-key-file ...` changes the choice of an installed Kilo. Claude Code needs no setting: the user signs in to Claude Code on the machine.
+
+### The Android app
+
+```
+taco-installer android list
+taco-installer android install [--device <serial>] [--allow-uninstall]
+```
+
+adb is not bundled (the platform-tools licence of Google does not allow it). The installer looks at `TACO_ADB`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the `PATH`, `%LOCALAPPDATA%\Android\Sdk` and `~/Android/Sdk`, and says where to get platform-tools when it finds none (`https://developer.android.com/tools/releases/platform-tools`; Windows: `winget install Google.PlatformTools`). With one ready device the command uses it; with several, `--device` names one. It downloads the APK of the feed, checks its sha256, runs `adb install -r` (an update keeps the app's data) and says to open the pairing screen of the editor. A device that has not allowed the computer, or is offline, is explained. A debug build with another signature cannot be updated: the installer explains that uninstalling deletes the app's data on the device, asks (or takes `--allow-uninstall`), and then runs `adb uninstall pl.taco.editor` and installs again. No other package is ever uninstalled or cleared. The window shows a card per device on the Installed screen.
+
 ## Tests
 
 ```
@@ -127,7 +157,7 @@ cargo test --workspace
 
 - Unit tests in `crates/engine/src`.
 - `crates/engine/tests/flow.rs` runs the engine against a feed that a local HTTP server serves, including a download that breaks half way and resumes with a `Range` request.
-- `tests/features/*.feature` are Gherkin scenarios that run the real programs against a signed local feed (`crates/cli/tests/acceptance`): install, update, rollback, repair, uninstall, system entries, the editor-running check, the Windows Path entry, activation with a stand-in node (systemd on Linux, the autostart program on Windows), the installer's self-update and the bootstrapper. Scenarios tagged `@linux` or `@windows` run on that system only, `@systemd` ones where `systemctl --user` works. On Windows they read and write the real `HKCU` keys of the user and remove them again.
+- `tests/features/*.feature` are Gherkin scenarios that run the real programs against a signed local feed (`crates/cli/tests/acceptance`): install, update, rollback, repair, uninstall, system entries, the editor-running check, the Windows Path entry, activation with a stand-in node (systemd on Linux, the autostart program on Windows), the installer's self-update and the bootstrapper, the Agents workload with its `machine.toml` entries (`agents.feature`), the Rust workload (`rust.feature`) and the Android app against a stand-in adb (`android.feature`, `crates/cli/examples/fake_adb.rs`). Scenarios tagged `@linux` or `@windows` run on that system only, `@systemd` ones where `systemctl --user` works. On Windows they read and write the real `HKCU` keys of the user and remove them again.
 - Features tagged `@window` (`window_*.feature`) drive the window without a GPU or a screen, through its accessibility tree, the way the acceptance tests of Taco drive the editor (`crates/window/tests/acceptance`). They press buttons, tick switches, type, wait for the worker thread, and check `state.json`, the saved settings, the accessibility audit of `taco-ui` and the fonts and shapes of the scene.
 - `window_screenshots.feature` runs only when `TACO_SCREENSHOTS` names a folder, and needs a GPU. `scripts/windows-vm-test.sh --screenshots` runs it on the VM and copies the pictures to `docs/screenshots`.
 

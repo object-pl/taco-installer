@@ -53,6 +53,7 @@ fn main() {
     unsafe {
         std::env::set_var("TACO_CONFIG_DIR", home.join("config"));
         std::env::set_var("TACO_INSTALLER_NO_OPEN", "1");
+        std::env::set_var("FAKE_ADB_DIR", home.join("fake-adb"));
         if cfg!(windows) {
             std::env::set_var("LOCALAPPDATA", home.join("local"));
             std::env::set_var("APPDATA", home.join("roaming"));
