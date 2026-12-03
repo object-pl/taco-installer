@@ -95,8 +95,7 @@ The feed that the installer reads has more than the installer block: `taco-edito
 the licences and the way to change a pin are in `docs/release.md` of `taco-editor`. The installer therefore always downloads from the
 release of Taco and checks the checksum of the signed feed; it does not fetch anything from the upstream projects and does not run npm.
 
-The version of such a package follows upstream (`rust-analyzer` uses the date of its release, which is not semver: the installer then
-treats any other version as an update, including an older one).
+The version of such a package follows upstream and has to be semver, as every version in the feed (`rust-analyzer` uses the number that `rust-analyzer --version` prints, not the date tag of its release).
 
 The installer supplies the system entries of these packages itself (`entries::default_entries`), because feeds of version 1 have a closed
 list of entry kinds and an older installer fails on a kind it does not know: the launcher `rust-analyzer`, and the `agent` entries that

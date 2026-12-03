@@ -62,7 +62,7 @@ folder) and because each archive carries its licences in `licenses/`. The npm pa
 with `npm ci --ignore-scripts`, so no install script runs on the build machine either, and the archive holds
 `node_modules` as it came out. Nothing runs npm on the user's machine.
 
-The versions follow upstream (`rust-analyzer` is the date tag of its release, `node-runtime` the Node.js version, the
+The versions follow upstream (`rust-analyzer` is the number its `--version` prints, `node-runtime` the Node.js version, the
 agents the npm version), not the version of Taco. `docs/release.md` of `taco-editor` says how a pin is changed.
 
 ### Agents
