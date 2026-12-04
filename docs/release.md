@@ -6,7 +6,7 @@ The installer publishes on GitHub Releases of `object-pl/taco-installer`. The wo
 | Channel | Trigger | Built from | Assets live in | Version |
 |---|---|---|---|---|
 | stable | a tag `v*` | the tagged commit | the release of the tag | the tag without `v`, e.g. `0.1.0` |
-| preview | every night at 00:23 UTC, and `workflow_dispatch` | `develop` (a dispatch: the branch it is started from) | the rolling pre-release `preview`, whose tag moves to the built commit | `<Cargo version>-preview.<YYYYMMDD>.<run number>` |
+| preview | every night at 00:23 UTC, and `workflow_dispatch` | `develop` (a dispatch: the branch it is started from) | the rolling pre-release `preview`, whose tag moves to the built commit | `<next>-preview.<YYYYMMDD>.<run number>`, where `<next>` is the newer of the Cargo version and the latest stable release one patch up (with 0.1.0 released: `0.1.1-preview...`), so a preview sorts above the stable it follows |
 
 GitHub runs a schedule and a dispatch only from the workflow file on the default branch (`main`), so the nightly
 build starts once `develop` has been merged into `main`. The scheduled run checks out `develop`.
