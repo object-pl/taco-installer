@@ -89,7 +89,7 @@ step!(section, |w, a| {
 
 // The theme of machine.toml is the theme of the window: its page colour is what the frame is cleared to.
 step!(uses_theme, |w, a| {
-    let want = taco_ui::Theme::by_id(&a[0]).unwrap_or_else(|| panic!("no theme {:?}", &a[0]));
+    let want = <taco_ui::Theme as taco_ui::ThemeExt>::by_id(&a[0]).unwrap_or_else(|| panic!("no theme {:?}", &a[0]));
     let (_, clear) = taco_platform::App::scene(&w.win().shell);
     assert_eq!(clear, want.canvas, "the page is not the page of {}", want.name);
     // The page of Light and Dark is the same, so the cards tell them apart.
@@ -372,7 +372,8 @@ step!(design_system, |w, _a| {
     let mut round = Vec::new();
     for p in scene.primitives() {
         match p {
-            Primitive::Quad { .. } | Primitive::Border { .. } => {}
+            // The kit's one shadow is the float shadow of the tokens, under dialogs only.
+            Primitive::Quad { .. } | Primitive::Border { .. } | Primitive::Shadow { .. } => {}
             Primitive::RoundedQuad { radii, .. }
             | Primitive::RoundedBorder { radii, .. }
             | Primitive::CornerMask { radii, .. } => round.push(*radii),
