@@ -11,6 +11,7 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use crate::agents::{self, AgentContext};
 use crate::error::{Error, IoContext, Result};
 use crate::feed::{Entry, EntryKind};
 use crate::paths::Layout;
@@ -23,6 +24,8 @@ pub struct Context<'a> {
     pub activate: bool,
     /// Where problems that do not stop the install go (a `systemctl` that failed, a launcher the platform lacks).
     pub warn: &'a dyn Fn(&str),
+    /// Where the installed packages are and what was chosen for the agents (the `agent` entries need it).
+    pub agents: &'a AgentContext,
 }
 
 /// The entries of the packages the installer knows, for feeds that do not declare any.
@@ -34,6 +37,7 @@ pub fn default_entries(id: &str) -> Vec<Entry> {
         title: title.map(Into::into),
         args: vec![],
         when_exists: None,
+        direct: false,
     };
     match (id, cfg!(windows)) {
         ("taco-editor", true) => vec![
@@ -61,7 +65,14 @@ pub fn default_entries(id: &str) -> Vec<Entry> {
             entry(EntryKind::Launcher, "taco-installer", "taco-installer", None),
             entry(EntryKind::Shortcut, "taco-installer", "taco-installer-window", Some("Taco Installer")),
         ],
-        _ => vec![],
+        ("rust-analyzer", true) => {
+            // The editor and the node start `rust-analyzer` by name, and Windows finds only `rust-analyzer.exe`.
+            let mut e = entry(EntryKind::Launcher, "rust-analyzer", "rust-analyzer.exe", None);
+            e.direct = true;
+            vec![e]
+        }
+        ("rust-analyzer", false) => vec![entry(EntryKind::Launcher, "rust-analyzer", "rust-analyzer", None)],
+        _ => crate::agents::default_entry(id).into_iter().collect(),
     }
 }
 
@@ -101,6 +112,10 @@ pub fn apply(ctx: &Context, pkg_dir: &Path, entries: &[Entry]) -> Result<Vec<App
     for e in entries {
         check_name(&e.name)?;
         let exe = program(pkg_dir, &e.exe)?;
+        if e.kind == EntryKind::Agent {
+            out.extend(agents::apply(ctx.layout, ctx.agents, e, &exe, ctx.warn)?);
+            continue;
+        }
         platform::apply_one(ctx, e, &exe, &mut out)?;
     }
     Ok(out)
@@ -109,6 +124,10 @@ pub fn apply(ctx: &Context, pkg_dir: &Path, entries: &[Entry]) -> Result<Vec<App
 /// Removes what `apply` made. Missing items are not an error.
 pub fn remove(ctx: &Context, applied: &[Applied]) -> Result<()> {
     for a in applied {
+        if a.kind == "toml" {
+            agents::remove(ctx.layout, a)?;
+            continue;
+        }
         platform::remove_one(ctx, a)?;
     }
     Ok(())
@@ -156,6 +175,12 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
     fs::rename(&tmp, path).ctx(|| format!("replace {}", path.display()))
 }
 
+/// The Desktop if it exists, else the profile folder, else nothing (the shortcut then has no working directory).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn choose_start_folder(desktop: Option<PathBuf>, profile: Option<PathBuf>) -> Option<PathBuf> {
+    desktop.filter(|d| d.is_dir()).or_else(|| profile.filter(|p| p.is_dir()))
+}
+
 #[cfg(not(windows))]
 mod platform {
     use std::process::{Command, Stdio};
@@ -198,6 +223,8 @@ mod platform {
     pub fn apply_one(ctx: &Context, e: &Entry, exe: &Path, out: &mut Vec<Applied>) -> Result<()> {
         let layout = ctx.layout;
         match e.kind {
+            // Agent kinds are made by `agents::apply` before this is called.
+            EntryKind::Agent => {}
             EntryKind::Launcher => {
                 let link = layout.bin_dir.join(&e.name);
                 fs::create_dir_all(&layout.bin_dir).ctx(|| format!("create {}", layout.bin_dir.display()))?;
@@ -406,11 +433,72 @@ pub(crate) mod platform {
         Ok(true)
     }
 
+    /// Puts `exe` at `dest` as a hard link (the same volume, no second copy of a 40 MB program), or as a copy. A
+    /// running program cannot be deleted but can be renamed, so an older one is moved aside first.
+    fn link_or_copy(exe: &Path, dest: &Path) -> Result<()> {
+        if dest.exists() {
+            let aside = dest.with_extension("exe.old-taco");
+            let _ = fs::remove_file(&aside);
+            if fs::remove_file(dest).is_err() {
+                fs::rename(dest, &aside).ctx(|| format!("replace {} (is it running?)", dest.display()))?;
+            }
+        }
+        if fs::hard_link(exe, dest).is_err() {
+            fs::copy(exe, dest).ctx(|| format!("copy {} to {}", exe.display(), dest.display()))?;
+        }
+        Ok(())
+    }
+
+    /// The path of a known folder of the user (`FOLDERID_*`), as the shell resolves it, so a Desktop that
+    /// OneDrive or the user moved is found where it is.
+    fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::System::Com::CoTaskMemFree;
+        use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+        let mut raw: *mut u16 = std::ptr::null_mut();
+        // SAFETY: `id` is a valid GUID, a null token means the current user, and `raw` is freed with
+        // `CoTaskMemFree` after it is copied, as the API requires (also when it fails).
+        unsafe {
+            let hr = SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw);
+            let path = if hr >= 0 && !raw.is_null() {
+                let len = (0..).take_while(|&i| *raw.add(i) != 0).count();
+                Some(PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw, len))))
+            } else {
+                None
+            };
+            CoTaskMemFree(raw.cast());
+            path
+        }
+    }
+
+    /// The working directory of the shortcuts: the Desktop, else the profile folder.
+    pub fn start_folder() -> Option<PathBuf> {
+        use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Profile};
+        choose_start_folder(
+            known_folder(&FOLDERID_Desktop),
+            known_folder(&FOLDERID_Profile).or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from)),
+        )
+    }
+
     pub fn apply_one(ctx: &Context, e: &Entry, exe: &Path, out: &mut Vec<Applied>) -> Result<()> {
         match e.kind {
+            // Agent kinds are made by `agents::apply` before this is called.
+            EntryKind::Agent => {}
             EntryKind::Launcher => {
                 let bin = &ctx.layout.bin_dir;
                 fs::create_dir_all(bin).ctx(|| format!("create {}", bin.display()))?;
+                if e.direct {
+                    let dest = bin.join(format!("{}.exe", e.name));
+                    link_or_copy(exe, &dest)?;
+                    out.push(Applied {
+                        kind: "file".into(),
+                        location: dest.to_string_lossy().into_owned(),
+                        unit: None,
+                    });
+                    add_to_path(bin)?;
+                    out.push(Applied { kind: "path".into(), location: bin.to_string_lossy().into_owned(), unit: None });
+                    return Ok(());
+                }
                 let shim = bin.join(format!("{}.cmd", e.name));
                 let mut line = if is_gui(exe) { "start \"\" ".to_string() } else { String::new() };
                 line.push_str(&format!("\"{}\"", exe.display()));
@@ -430,9 +518,9 @@ pub(crate) mod platform {
                     .ctx(|| format!("create {}", ctx.layout.shortcut_dir.display()))?;
                 let mut link = mslnk::ShellLink::new(exe).map_err(|e| Error::Other(format!("shortcut: {e}")))?;
                 link.set_name(Some(e.title.clone().unwrap_or_else(|| e.name.clone())));
-                if let Some(dir) = exe.parent() {
-                    link.set_working_dir(Some(dir.to_string_lossy().into_owned()));
-                }
+                // The program starts on the Desktop, not in its own install folder: a version folder is gone after
+                // the next update, and a program that opens "the current folder" should not open its own files.
+                link.set_working_dir(start_folder().map(|d| d.to_string_lossy().into_owned()));
                 if !e.args.is_empty() {
                     link.set_arguments(Some(
                         expanded_args(ctx.layout, &e.args).iter().map(|a| quote(a)).collect::<Vec<_>>().join(" "),
@@ -467,7 +555,16 @@ pub(crate) mod platform {
             // The folder leaves the Path with its last command shim.
             let dir = Path::new(&a.location);
             let shims_left = fs::read_dir(dir)
-                .map(|d| d.flatten().any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("cmd"))))
+                .map(|d| {
+                    d.flatten().any(|e| {
+                        let path = e.path();
+                        let ext = path.extension().map(|x| x.to_ascii_lowercase());
+                        // A command shim, or a program put there by a `direct` launcher (not the installer's own copy).
+                        ext.as_deref() == Some(std::ffi::OsStr::new("cmd"))
+                            || (ext.as_deref() == Some(std::ffi::OsStr::new("exe"))
+                                && !e.file_name().to_string_lossy().starts_with("taco-installer"))
+                    })
+                })
                 .unwrap_or(false);
             if !shims_left {
                 remove_from_path(dir)?;
@@ -634,6 +731,27 @@ mod tests {
         assert!(default_entries("other").is_empty());
     }
 
+    #[test]
+    fn the_start_folder_is_the_desktop_then_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = dir.path().join("Desktop");
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        // No Desktop on disk: the profile folder.
+        assert_eq!(choose_start_folder(Some(desktop.clone()), Some(profile.clone())), Some(profile.clone()));
+        assert_eq!(choose_start_folder(None, Some(profile.clone())), Some(profile.clone()));
+        fs::create_dir_all(&desktop).unwrap();
+        assert_eq!(choose_start_folder(Some(desktop.clone()), Some(profile.clone())), Some(desktop));
+        assert_eq!(choose_start_folder(None, Some(dir.path().join("missing"))), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_desktop_is_resolved_with_the_shell_api() {
+        let folder = platform::start_folder().expect("a Desktop or profile folder");
+        assert!(folder.is_dir(), "{}", folder.display());
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn linux_entries_are_made_and_removed() {
@@ -650,7 +768,8 @@ mod tests {
         fs::write(pkg.join("taco"), b"x").unwrap();
         fs::write(pkg.join("taco-node"), b"x").unwrap();
         let warn = |_: &str| {};
-        let ctx = Context { layout: &layout, activate: false, warn: &warn };
+        let agents = AgentContext::default();
+        let ctx = Context { layout: &layout, activate: false, warn: &warn, agents: &agents };
         let mut entries = default_entries("taco-editor");
         entries.extend(default_entries("taco-node"));
         let applied = apply(&ctx, &pkg, &entries).unwrap();
@@ -682,7 +801,8 @@ mod tests {
         fs::create_dir_all(&pkg).unwrap();
         fs::write(pkg.join("taco"), b"x").unwrap();
         let warn = |_: &str| {};
-        let ctx = Context { layout: &layout, activate: false, warn: &warn };
+        let agents = AgentContext::default();
+        let ctx = Context { layout: &layout, activate: false, warn: &warn, agents: &agents };
         let entries = vec![Entry {
             kind: EntryKind::Launcher,
             name: "taco".into(),
@@ -690,6 +810,7 @@ mod tests {
             title: None,
             args: vec![],
             when_exists: None,
+            direct: false,
         }];
         assert!(apply(&ctx, &pkg, &entries).is_err());
         assert_eq!(fs::read(layout.bin_dir.join("taco")).unwrap(), b"mine");

@@ -527,6 +527,53 @@ step!(uninstall_entry, |w, a| {
     }
 });
 
+/// The shortcut of the editor, read or written with the shell's own `WScript.Shell`.
+#[cfg(windows)]
+fn shortcut_script(w: &InstallerWorld, body: &str) -> String {
+    let path = w.shortcut_dir().join("Taco.lnk");
+    let script = format!("$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); {body}", path.display());
+    let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+// The shortcut of an installer before this change: it starts in the program's folder.
+step!(editor_shortcut_starts_in_program_folder, |w, _a| {
+    #[cfg(windows)]
+    {
+        let target = shortcut_script(w, "$s.TargetPath");
+        let dir = std::path::Path::new(&target).parent().unwrap().display().to_string();
+        shortcut_script(w, &format!("$s.WorkingDirectory = '{dir}'; $s.Save()"));
+        assert_eq!(shortcut_script(w, "$s.WorkingDirectory"), dir);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = w;
+        panic!("a Start menu shortcut exists on Windows only; tag the scenario @windows");
+    }
+});
+
+step!(editor_shortcut_starts_in_desktop, |w, _a| {
+    #[cfg(windows)]
+    {
+        // The Desktop as the shell resolves it (OneDrive may have moved it), asked the other way round than the
+        // installer asks it.
+        let desktop = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"])
+            .output()
+            .unwrap();
+        let desktop = String::from_utf8_lossy(&desktop.stdout).trim().to_string();
+        assert!(!desktop.is_empty(), "the Desktop folder");
+        assert_eq!(shortcut_script(w, "$s.WorkingDirectory"), desktop);
+        assert_eq!(shortcut_script(w, "$s.Arguments"), "", "the Taco shortcut has no arguments");
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = w;
+        panic!("a Start menu shortcut exists on Windows only; tag the scenario @windows");
+    }
+});
+
 step!(entries_point_to, |w, a| {
     // `the editor entries point to version "x"`
     let want = format!("taco-editor{}{}", std::path::MAIN_SEPARATOR, &a[0]);
@@ -611,6 +658,351 @@ step!(config_lacks, |w, a| {
     assert!(!listed, "packages of {} has {:?}: {text}", &a[0], &a[1]);
 });
 
+// ---- Packages: rust-analyzer, the agents, the Android app ----
+
+// An install left by an installer from before 2026-12-03: agent-kilo with the node-runtime it needed (a dependency),
+// the Kilo entry in both settings files (appended to what the scenario put there), `kilo.json`, and state.json.
+// The feed of the scenario does not list either package.
+step!(older_install_with_kilo, |w, a| {
+    use std::collections::BTreeMap;
+    use taco_installer_engine::feed::{Entry, EntryKind};
+    use taco_installer_engine::state::{Applied, Installed, State, Version};
+
+    let (kilo_version, node_version) = (a[0].to_string(), a[1].to_string());
+    let node_dir = w.package_dir("node-runtime", &node_version);
+    let kilo_dir = w.package_dir("agent-kilo", &kilo_version);
+    let node = node_dir.join(if cfg!(windows) { "node.exe" } else { "node" });
+    let script = kilo_dir.join("node_modules").join("@kilocode").join("cli").join("bin").join("kilo");
+    write_text(&node, "node");
+    write_text(&script, "kilo");
+    let kilo_json = w.config_dir().join("agents").join("kilo").join("kilo.json");
+    write_text(&kilo_json, "{}");
+
+    let slash = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+    let entry = format!(
+        "\n[agents.kinds.kilo]\nprogram = \"{}\"\nargs = [\"{}\", \"acp\"]\n\n[agents.kinds.kilo.env]\nKILO_CONFIG = \"{}\"\n",
+        slash(&node),
+        slash(&script),
+        slash(&kilo_json)
+    );
+    let mut applied =
+        vec![Applied { kind: "file".into(), location: kilo_json.to_string_lossy().into_owned(), unit: None }];
+    for file in [node_settings(w), editor_settings(w)] {
+        let mut text = read(&file);
+        text.push_str(&entry);
+        write_text(&file, &text);
+        applied.push(Applied {
+            kind: "toml".into(),
+            location: format!("{}|agents.kinds.kilo", file.display()),
+            unit: None,
+        });
+    }
+
+    let version = |version: &str, depends: Vec<String>, entries: Vec<Entry>, applied: Vec<Applied>| Version {
+        version: version.into(),
+        title: String::new(),
+        depends,
+        url: "https://example.com/gone.tar.zst".into(),
+        sha256: "0".repeat(64),
+        size: 1,
+        archive: None,
+        files: BTreeMap::new(),
+        entries,
+        applied,
+        notes: None,
+    };
+    let kilo_entry = Entry {
+        kind: EntryKind::Agent,
+        name: "kilo".into(),
+        exe: "node_modules/@kilocode/cli/bin/kilo".into(),
+        title: None,
+        args: vec!["acp".into()],
+        when_exists: None,
+        direct: false,
+    };
+    let mut state = State { format: 1, ..Default::default() };
+    state.packages.insert(
+        "agent-kilo".into(),
+        Installed {
+            current: version(&kilo_version, vec!["node-runtime".into()], vec![kilo_entry], applied),
+            previous: None,
+            explicit: true,
+        },
+    );
+    state.packages.insert(
+        "node-runtime".into(),
+        Installed {
+            current: version(&node_version, Vec::new(), Vec::new(), Vec::new()),
+            previous: None,
+            explicit: false,
+        },
+    );
+    std::fs::create_dir_all(w.root()).unwrap();
+    state.save(&w.root().join("state.json")).unwrap();
+});
+
+// Taco's agent: one program that needs no runtime, added to the agents workload.
+step!(feed_offers_taco_agent, |w, a| {
+    let version = a[0].to_string();
+    w.republish(None, |s| {
+        s.packages.retain(|p| p.id != "taco-agent");
+        s.packages.push(PackageSpec::taco_agent(&version));
+        match s.workloads.iter_mut().find(|(id, _)| id == "agents") {
+            Some((_, packages)) => packages.push("taco-agent".into()),
+            None => s.workloads.push(("agents".into(), vec!["taco-agent".into()])),
+        }
+    });
+});
+
+step!(feed_offers_rust, |w, a| {
+    let p = PackageSpec::rust_analyzer(&a[0]);
+    w.republish(None, |s| {
+        s.packages.retain(|p| p.id != "rust-analyzer");
+        s.packages.push(p);
+        s.workloads.retain(|(id, _)| id != "rust");
+        s.workloads.push(("rust".into(), vec!["rust-analyzer".into()]));
+    });
+});
+
+step!(feed_offers_android, |w, a| {
+    let p = PackageSpec::android(&a[0], &a[1]);
+    w.republish(None, |s| {
+        s.packages.retain(|p| p.id != "taco-android");
+        s.packages.push(p);
+    });
+});
+
+fn write_text(path: &std::path::Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text.replace("\\n", "\n")).unwrap();
+}
+
+fn node_settings(w: &InstallerWorld) -> std::path::PathBuf {
+    w.config_dir().join("node").join("machine.toml")
+}
+
+fn editor_settings(w: &InstallerWorld) -> std::path::PathBuf {
+    w.config_dir().join("machine.toml")
+}
+
+step!(node_settings_hold, |w, a| {
+    write_text(&node_settings(w), &a[0]);
+});
+
+step!(editor_settings_hold, |w, a| {
+    write_text(&editor_settings(w), &a[0]);
+});
+
+// A machine with no Rust toolchain: an empty PATH and an empty CARGO_HOME.
+step!(no_rust_toolchain, |w, _a| {
+    let empty = w.tmp.path().join("empty-path");
+    let cargo_home = w.tmp.path().join("cargo-home");
+    std::fs::create_dir_all(&empty).unwrap();
+    std::fs::create_dir_all(&cargo_home).unwrap();
+    w.env.push(("PATH".into(), empty.to_string_lossy().into_owned()));
+    w.env.push(("CARGO_HOME".into(), cargo_home.to_string_lossy().into_owned()));
+});
+
+step!(rust_toolchain, |w, _a| {
+    let bin = w.tmp.path().join("cargo-home").join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ["cargo", "rustup"] {
+        std::fs::write(bin.join(if cfg!(windows) { format!("{name}.exe") } else { name.into() }), b"x").unwrap();
+    }
+    let empty = w.tmp.path().join("empty-path");
+    std::fs::create_dir_all(&empty).unwrap();
+    w.env.push(("PATH".into(), empty.to_string_lossy().into_owned()));
+    w.env.push(("CARGO_HOME".into(), w.tmp.path().join("cargo-home").to_string_lossy().into_owned()));
+});
+
+/// The stand-in adb of `crates/cli/examples/fake_adb.rs`.
+fn fake_adb_exe() -> std::path::PathBuf {
+    if let Some(p) = std::env::var_os("TACO_FAKE_ADB") {
+        return p.into();
+    }
+    let name = if cfg!(windows) { "fake_adb.exe" } else { "fake_adb" };
+    let profile = InstallerWorld::installer_exe().parent().expect("the installer is in target/<profile>").to_path_buf();
+    let path = profile.join("examples").join(name);
+    if !path.is_file() {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let mut build = std::process::Command::new(cargo);
+        build.args(["build", "-p", "taco-installer", "--example", "fake_adb"]);
+        if !cfg!(debug_assertions) {
+            build.arg("--release");
+        }
+        let status = build.status().expect("cargo runs");
+        assert!(status.success(), "cargo build --example fake_adb failed");
+    }
+    path
+}
+
+fn fake_adb_dir(w: &InstallerWorld) -> std::path::PathBuf {
+    w.tmp.path().join("fake-adb")
+}
+
+step!(fake_adb_with_device, |w, a| {
+    let dir = fake_adb_dir(w);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut devices = read(&dir.join("devices.txt"));
+    devices.push_str(&format!("{} {} {}\n", &a[0], &a[1], &a[2]));
+    std::fs::write(dir.join("devices.txt"), devices).unwrap();
+    w.env.retain(|(k, _)| k != "TACO_ADB" && k != "FAKE_ADB_DIR");
+    w.env.push(("TACO_ADB".into(), fake_adb_exe().to_string_lossy().into_owned()));
+    w.env.push(("FAKE_ADB_DIR".into(), dir.to_string_lossy().into_owned()));
+});
+
+step!(device_has_app, |w, a| {
+    let dir = fake_adb_dir(w);
+    std::fs::write(dir.join(format!("{}.app", &a[0])), format!("signer={} version={}", &a[2], &a[1])).unwrap();
+});
+
+// No adb anywhere: not in TACO_ADB, not on the PATH, not in an SDK folder.
+step!(no_adb, |w, _a| {
+    let empty = w.tmp.path().join("empty-path");
+    std::fs::create_dir_all(&empty).unwrap();
+    w.env.retain(|(k, _)| k != "TACO_ADB");
+    w.env.push(("PATH".into(), empty.to_string_lossy().into_owned()));
+    w.env.push(("ANDROID_HOME".into(), empty.to_string_lossy().into_owned()));
+    w.env.push(("ANDROID_SDK_ROOT".into(), empty.to_string_lossy().into_owned()));
+});
+
+fn parse_toml(path: &std::path::Path) -> toml_edit::DocumentMut {
+    let text = read(path);
+    text.parse().unwrap_or_else(|e| panic!("{} is not TOML ({e}):\n{text}", path.display()))
+}
+
+fn kind_of<'a>(doc: &'a toml_edit::DocumentMut, name: &str) -> Option<&'a toml_edit::Item> {
+    doc.get("agents")?.get("kinds")?.get(name)
+}
+
+fn settings_path(w: &InstallerWorld, which: &str) -> std::path::PathBuf {
+    if which == "node" { node_settings(w) } else { editor_settings(w) }
+}
+
+step!(settings_have_taco_kind, |w, a| {
+    let path = settings_path(w, &a[0]);
+    let doc = parse_toml(&path);
+    let Some(kind) = kind_of(&doc, "taco") else {
+        panic!(
+            "no [agents.kinds.taco] in {}:
+{}",
+            path.display(),
+            read(&path)
+        );
+    };
+    let program = kind["program"].as_str().unwrap_or("");
+    let exe = if cfg!(windows) { "taco-agent.exe" } else { "taco-agent" };
+    assert!(program.ends_with(exe) && program.contains("taco-agent"), "program is {program:?}");
+    assert!(std::path::Path::new(program).is_file(), "{program} does not exist");
+    let args: Vec<&str> = kind["args"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    assert_eq!(args.join(" "), a[1], "the arguments of the entry");
+});
+
+step!(settings_lack_kind, |w, a| {
+    let path = settings_path(w, &a[0]);
+    let doc = parse_toml(&path);
+    assert!(kind_of(&doc, &a[1]).is_none(), "{} still has {}:\n{}", path.display(), &a[1], read(&path));
+});
+
+step!(settings_contain, |w, a| {
+    let path = settings_path(w, &a[0]);
+    let text = read(&path);
+    assert!(text.contains(&a[1]), "{} lacks {:?}:\n{text}", path.display(), &a[1]);
+});
+
+step!(settings_file_exists, |w, a| {
+    let path = settings_path(w, &a[0]);
+    assert_eq!(path.exists(), &a[1] == "exists", "{}", path.display());
+});
+
+fn env_value(w: &InstallerWorld, which: &str, kind: &str, var: &str) -> Option<String> {
+    let doc = parse_toml(&settings_path(w, which));
+    kind_of(&doc, kind)?.get("env")?.get(var)?.as_str().map(str::to_string)
+}
+
+step!(kind_has_env, |w, a| {
+    assert!(env_value(w, &a[0], &a[1], &a[2]).is_some(), "no variable {} in the entry {}", &a[2], &a[1]);
+});
+
+step!(kind_lacks_env, |w, a| {
+    assert!(env_value(w, &a[0], &a[1], &a[2]).is_none(), "variable {} is in the entry {}", &a[2], &a[1]);
+});
+
+step!(kilo_config_gone, |w, _a| {
+    assert!(!w.config_dir().join("agents").join("kilo").join("kilo.json").exists());
+});
+
+// The key text is in the machine settings and in no other file of the machine, nor in the output.
+step!(key_stored_only_in_settings, |w, a| {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    let mut files = vec![w.root().join("state.json")];
+    walk(&w.config_dir(), &mut files);
+    let holders: Vec<_> = files.iter().filter(|p| read(p).contains(&a[0])).collect();
+    let allowed = [node_settings(w), editor_settings(w)];
+    assert!(
+        !holders.is_empty() && holders.iter().all(|p| allowed.contains(p)),
+        "the key is in: {holders:?} (allowed: {allowed:?})"
+    );
+    let l = last(w);
+    assert!(!l.stdout.contains(&a[0]) && !l.stderr.contains(&a[0]), "the key appears in the output");
+});
+
+step!(rust_launcher, |w, a| {
+    let path =
+        if cfg!(windows) { w.root().join("bin").join("rust-analyzer.exe") } else { w.bin_dir().join("rust-analyzer") };
+    let exists = std::fs::symlink_metadata(&path).is_ok();
+    assert_eq!(exists, &a[0] == "exists", "{}", path.display());
+});
+
+step!(device_has_version, |w, a| {
+    let text = read(&fake_adb_dir(w).join(format!("{}.app", &a[0])));
+    assert!(text.contains(&format!("version={}", &a[1])), "the app on {} says {text:?}", &a[0]);
+});
+
+step!(device_has_signer, |w, a| {
+    let text = read(&fake_adb_dir(w).join(format!("{}.app", &a[0])));
+    assert!(text.contains(&format!("signer={}", &a[1])), "the app on {} says {text:?}", &a[0]);
+});
+
+step!(device_has_no_app, |w, a| {
+    assert!(!fake_adb_dir(w).join(format!("{}.app", &a[0])).exists(), "the app is on {}", &a[0]);
+});
+
+// Every command that adb was given about packages names the Taco app and nothing else.
+step!(only_taco_app_touched, |w, _a| {
+    let log = read(&fake_adb_dir(w).join("log.txt"));
+    for line in log.lines().filter(|l| l.contains("uninstall") || l.contains(" pm ") || l.contains("dumpsys")) {
+        assert!(line.ends_with(" pl.taco.editor"), "adb was asked: {line}");
+    }
+    assert!(!log.contains("clear"), "adb was asked to clear data");
+});
+
+step!(env_is_set, |w, a| {
+    w.env.retain(|(k, _)| k != &a[0]);
+    w.env.push((a[0].to_string(), a[1].to_string()));
+});
+
+step!(error_lacks, |w, a| {
+    let l = last(w);
+    assert!(!l.stderr.contains(&a[0]), "stderr has {:?}:\n{}", &a[0], l.stderr);
+});
+
+step!(adb_not_asked_to_uninstall, |w, _a| {
+    let log = read(&fake_adb_dir(w).join("log.txt"));
+    assert!(!log.contains("uninstall"), "adb was asked to uninstall:\n{log}");
+});
+
 pub fn collection() -> Collection<InstallerWorld> {
     let mut c = Collection::new();
     // Preparations are Given steps and also work after When or And, so they are registered for both.
@@ -623,6 +1015,7 @@ pub fn collection() -> Collection<InstallerWorld> {
         (r#"^the feed has expired$"#.into(), feed_expired),
         (format!(r#"^the checksum of {Q} in the feed is wrong$"#), feed_wrong_checksum),
         (r#"^settings exist in the configuration folder$"#.into(), settings_exist),
+        (r#"^the editor shortcut starts in the program's folder$"#.into(), editor_shortcut_starts_in_program_folder),
         (format!(r#"^the file {Q} of {Q} {Q} is changed$"#), tamper_file),
         (format!(r#"^the file {Q} of {Q} {Q} is deleted$"#), delete_file),
         (format!(r#"^the editor of version {Q} is running$"#), editor_running),
@@ -633,6 +1026,21 @@ pub fn collection() -> Collection<InstallerWorld> {
         (r#"^the window program records how it is started$"#.into(), marker_set),
         (r#"^the editor shortcut is deleted$"#.into(), delete_editor_shortcut),
         (r#"^a clean machine$"#.into(), clean_machine),
+        (
+            format!(r#"^an older installer left agent-kilo at version {Q} and node-runtime at version {Q} installed$"#),
+            older_install_with_kilo,
+        ),
+        (format!(r#"^the feed also offers the Taco agent at version {Q}$"#), feed_offers_taco_agent),
+        (format!(r#"^the feed also offers the rust workload at version {Q}$"#), feed_offers_rust),
+        (format!(r#"^the feed also offers the Android app at version {Q} signed by {Q}$"#), feed_offers_android),
+        (format!(r#"^the settings of the node hold {Q}$"#), node_settings_hold),
+        (format!(r#"^the settings of the editor hold {Q}$"#), editor_settings_hold),
+        (r#"^no Rust toolchain is installed$"#.into(), no_rust_toolchain),
+        (r#"^a Rust toolchain is installed$"#.into(), rust_toolchain),
+        (format!(r#"^a fake adb sees the device {Q} in the state {Q} named {Q}$"#), fake_adb_with_device),
+        (format!(r#"^the device {Q} has the app {Q} signed by {Q}$"#), device_has_app),
+        (r#"^adb is not installed$"#.into(), no_adb),
+        (format!(r#"^the environment variable {Q} is set to {Q}$"#), env_is_set),
     ];
     for (pattern, run) in actions {
         c = c.given(None, re(&pattern), run).when(None, re(&pattern), run);
@@ -659,6 +1067,10 @@ pub fn collection() -> Collection<InstallerWorld> {
         (format!(r#"^the folder of {Q} {Q} (exists|does not exist)$"#), folder_exists),
         (format!(r#"^the file {Q} of {Q} {Q} is (the original|changed|missing)$"#), file_is),
         (r#"^the editor shortcut (exists|does not exist)$"#.into(), editor_shortcut),
+        (
+            r#"^the editor shortcut starts in the Desktop folder with no arguments$"#.into(),
+            editor_shortcut_starts_in_desktop,
+        ),
         (r#"^the node autostart entry (exists|does not exist)$"#.into(), node_autostart),
         (r#"^the uninstall entry (exists|does not exist)$"#.into(), uninstall_entry),
         (format!(r#"^the editor entries point to version {Q}$"#), entries_point_to),
@@ -685,6 +1097,27 @@ pub fn collection() -> Collection<InstallerWorld> {
         (format!(r#"^the command shim {Q} calls {Q}$"#), shim_runs),
         (format!(r#"^the file {Q} lists the (workload|package) {Q}$"#), config_lists),
         (format!(r#"^the file {Q} does not list the package {Q}$"#), config_lacks),
+        (
+            format!(r#"^the (node|editor) settings have the Taco agent kind with the arguments {Q}$"#),
+            settings_have_taco_kind,
+        ),
+        (format!(r#"^the (node|editor) settings do not have the agent kind {Q}$"#), settings_lack_kind),
+        (format!(r#"^the (node|editor) settings contain {Q}$"#), settings_contain),
+        (r#"^the (node|editor) settings file (exists|does not exist)$"#.into(), settings_file_exists),
+        (format!(r#"^in the (node|editor) settings the agent kind {Q} has the variable {Q}$"#), kind_has_env),
+        (
+            format!(r#"^in the (node|editor) settings the agent kind {Q} does not have the variable {Q}$"#),
+            kind_lacks_env,
+        ),
+        (r#"^the Kilo configuration is gone$"#.into(), kilo_config_gone),
+        (format!(r#"^the key {Q} is stored only in the machine settings$"#), key_stored_only_in_settings),
+        (r#"^the rust-analyzer launcher (exists|does not exist)$"#.into(), rust_launcher),
+        (format!(r#"^the device {Q} has the app version {Q}$"#), device_has_version),
+        (format!(r#"^the device {Q} has the app signed by {Q}$"#), device_has_signer),
+        (format!(r#"^the device {Q} has no app$"#), device_has_no_app),
+        (r#"^adb was asked only about the Taco app$"#.into(), only_taco_app_touched),
+        (r#"^adb was not asked to uninstall anything$"#.into(), adb_not_asked_to_uninstall),
+        (format!(r#"^the error does not contain {Q}$"#), error_lacks),
     ];
     for (pattern, run) in thens {
         c = c.then(None, re(&pattern), run);

@@ -1721,6 +1721,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "make-icon"
+version = "0.1.0"
+dependencies = [
+ "png",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3300,6 +3307,7 @@ dependencies = [
  "serde_json",
  "taco-installer-engine",
  "tempfile",
+ "toml_edit",
  "winreg 0.55.0",
 ]
 
@@ -3320,6 +3328,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "time",
+ "toml_edit",
  "ureq",
  "windows-sys 0.61.2",
  "winreg 0.55.0",
@@ -3610,6 +3619,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

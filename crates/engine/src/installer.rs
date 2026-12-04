@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use time::OffsetDateTime;
 
+use crate::agents::{self, AgentContext, TacoChoice};
 use crate::archive::{self, Format};
 use crate::config::InstallConfig;
 use crate::download::Http;
@@ -52,6 +53,10 @@ pub struct Options {
     pub proxy: Option<String>,
     /// Another thread sets this to stop the operation at the next chunk of a download or the next package.
     pub cancel: Option<Arc<AtomicBool>>,
+    /// The provider, endpoint, model and key for Taco's agent.
+    pub taco_agent: Option<agents::TacoSetup>,
+    /// The adb program for the Android app; without it the installer looks for one (see `android::find_adb`).
+    pub adb: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -66,6 +71,8 @@ impl Default for Options {
             installer_exe: None,
             proxy: None,
             cancel: None,
+            taco_agent: None,
+            adb: None,
         }
     }
 }
@@ -166,6 +173,13 @@ pub struct PlanItem {
     pub dependency: bool,
 }
 
+/// The Android app, downloaded and checked.
+#[derive(Debug, Clone)]
+pub struct AndroidApk {
+    pub version: String,
+    pub path: PathBuf,
+}
+
 /// The installer's own package, as installed.
 #[derive(Debug, Clone)]
 pub struct InstalledInstaller {
@@ -210,6 +224,8 @@ pub struct Installer {
     http: Http,
     reporter: Reporter,
     lock: Option<File>,
+    /// What the user chose for Taco's agent in this run, and the key if one was given (never written to `state.json`).
+    taco: Option<(TacoChoice, Option<String>)>,
 }
 
 impl Installer {
@@ -222,7 +238,8 @@ impl Installer {
     pub fn with_layout(layout: Layout, opts: Options) -> Result<Installer> {
         let state = State::load(&layout.state_file())?;
         let http = Http::configured(opts.proxy.as_deref(), opts.cancel.clone())?;
-        Ok(Installer { layout, opts, state, http, reporter: Box::new(|_| {}), lock: None })
+        let taco = opts.taco_agent.as_ref().map(|k| (k.choice.clone(), k.key.clone().filter(|k| !k.is_empty())));
+        Ok(Installer { layout, opts, state, http, reporter: Box::new(|_| {}), lock: None, taco })
     }
 
     pub fn set_reporter(&mut self, reporter: Reporter) {
@@ -300,8 +317,47 @@ impl Installer {
         self.state.save(&self.layout.state_file())
     }
 
-    fn ctx_with<'a>(&'a self, warn: &'a dyn Fn(&str)) -> Context<'a> {
-        Context { layout: &self.layout, activate: self.opts.activate, warn }
+    fn ctx_with<'a>(&'a self, warn: &'a dyn Fn(&str), agents: &'a AgentContext) -> Context<'a> {
+        Context { layout: &self.layout, activate: self.opts.activate, warn, agents }
+    }
+
+    /// What the agent entries need to know about `state`: where the packages are, and the choice for Taco's agent.
+    fn agent_context_of(&self, state: &State) -> AgentContext {
+        AgentContext {
+            packages: state
+                .packages
+                .iter()
+                .map(|(id, i)| (id.clone(), self.layout.package_dir(id, &i.current.version)))
+                .collect(),
+            taco: self.taco.as_ref().map(|(c, _)| c.clone()).or_else(|| state.taco_agent.clone()),
+            taco_key: self.taco.as_ref().and_then(|(_, k)| k.clone()),
+        }
+    }
+
+    fn agent_context(&self) -> AgentContext {
+        self.agent_context_of(&self.state)
+    }
+
+    /// The adb program: the one in the options, else the one `android::find_adb` finds.
+    pub fn adb(&self) -> Result<crate::android::Adb> {
+        match &self.opts.adb {
+            Some(p) if p.is_file() => Ok(crate::android::Adb::at(p)),
+            Some(p) => {
+                Err(Error::Other(format!("{} is not a file. {}", p.display(), crate::android::missing_message())))
+            }
+            None => crate::android::find_adb(),
+        }
+    }
+
+    /// The provider, endpoint and model for Taco's agent, with a key if the user gives one. Takes effect when
+    /// `taco-agent` is installed or updated in this run, or through [`Installer::reconfigure_taco`].
+    pub fn set_taco(&mut self, choice: TacoChoice, key: Option<String>) {
+        self.taco = Some((choice, key.filter(|k| !k.is_empty())));
+    }
+
+    /// Whether Taco's agent has what it needs, from this run or from an earlier one.
+    pub fn taco_choice(&self) -> Option<TacoChoice> {
+        self.taco.as_ref().map(|(c, _)| c.clone()).or_else(|| self.state.taco_agent.clone())
     }
 
     // ---- the feed ----
@@ -461,6 +517,10 @@ impl Installer {
         workloads: BTreeMap<String, Vec<String>>,
     ) -> Result<Vec<Change>> {
         self.lock()?;
+        // Taco's agent has no default server: ask before anything is downloaded.
+        if stage.iter().any(|p| p.id == agents::TACO_PACKAGE) && self.taco_choice().is_none() {
+            return Err(Error::TacoNeeded);
+        }
         // Before anything is downloaded: the editor that is running has to be closed first.
         self.ensure_editor_closed(stage.iter().map(|p| p.id.as_str()))?;
         let mut staged: Vec<Staged> = Vec::new();
@@ -576,6 +636,9 @@ impl Installer {
     ) -> Result<Vec<Change>> {
         let warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
         let mut next = self.state.clone();
+        if let Some((choice, _)) = &self.taco {
+            next.taco_agent = Some(choice.clone());
+        }
         let mut changes = Vec::new();
         let mut dropped: Vec<(String, Version)> = Vec::new();
         let mut stale_entries: Vec<Applied> = Vec::new();
@@ -583,20 +646,25 @@ impl Installer {
 
         for (n, s) in staged.iter().enumerate() {
             let dir = self.layout.package_dir(&s.id, &s.record.version);
-            let applied = match entries::apply(&self.ctx_with(&warn), &dir, &s.record.entries) {
-                Ok(a) => a,
-                Err(e) => {
-                    // Point the entries of the packages already switched back, and drop the new folders.
-                    for &k in &switched {
-                        if let Some(old) = self.state.packages.get(&staged[k].id) {
-                            let old_dir = self.layout.package_dir(&staged[k].id, &old.current.version);
-                            let _ = entries::apply(&self.ctx_with(&warn), &old_dir, &old.current.entries);
+            let applied =
+                match entries::apply(&self.ctx_with(&warn, &self.agent_context_of(&next)), &dir, &s.record.entries) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        // Point the entries of the packages already switched back, and drop the new folders.
+                        for &k in &switched {
+                            if let Some(old) = self.state.packages.get(&staged[k].id) {
+                                let old_dir = self.layout.package_dir(&staged[k].id, &old.current.version);
+                                let _ = entries::apply(
+                                    &self.ctx_with(&warn, &self.agent_context()),
+                                    &old_dir,
+                                    &old.current.entries,
+                                );
+                            }
                         }
+                        self.discard(&staged);
+                        return Err(e);
                     }
-                    self.discard(&staged);
-                    return Err(e);
-                }
-            };
+                };
             switched.push(n);
             let mut record = s.record.clone();
             record.applied = applied;
@@ -636,7 +704,8 @@ impl Installer {
         }
         // From here the new versions are the installed ones. What is left is cleanup.
         let ctx_warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
-        let ctx = self.ctx_with(&ctx_warn);
+        let agents = self.agent_context();
+        let ctx = self.ctx_with(&ctx_warn, &agents);
         let _ = entries::remove(&ctx, &stale_entries);
         for s in &staged {
             let dir = self.layout.package_dir(&s.id, &s.record.version);
@@ -646,6 +715,11 @@ impl Installer {
             self.remove_version_dir(id, &v.version);
         }
         self.refresh_product();
+        if staged.iter().any(|s| s.id == "rust-analyzer")
+            && let Some(advice) = crate::rust::advice(crate::rust::detect())
+        {
+            self.note(advice);
+        }
         for c in &changes {
             let to = c.to.clone().unwrap_or_default();
             match &c.from {
@@ -667,7 +741,8 @@ impl Installer {
     /// Writes or removes the uninstall entry of the product, depending on whether anything is installed.
     fn refresh_product(&self) {
         let warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
-        let ctx = self.ctx_with(&warn);
+        let agents = self.agent_context();
+        let ctx = self.ctx_with(&warn, &agents);
         let result = if self.state.packages.is_empty() && self.state.installer.is_none() {
             entries::clear_product(&ctx)
         } else {
@@ -773,7 +848,7 @@ impl Installer {
             notes: None,
         };
         let warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
-        match entries::apply(&self.ctx_with(&warn), &dir, &record.entries) {
+        match entries::apply(&self.ctx_with(&warn, &self.agent_context()), &dir, &record.entries) {
             Ok(applied) => record.applied = applied,
             Err(e) => {
                 let _ = fs::remove_dir_all(&dir);
@@ -791,7 +866,7 @@ impl Installer {
             let warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
             let stale: Vec<Applied> =
                 old.current.applied.iter().filter(|a| !record.applied.contains(a)).cloned().collect();
-            let _ = entries::remove(&self.ctx_with(&warn), &stale);
+            let _ = entries::remove(&self.ctx_with(&warn, &self.agent_context()), &stale);
         }
         self.clean_old_installers(&version);
         self.refresh_product();
@@ -867,7 +942,8 @@ impl Installer {
         }
         next.workloads.retain(|_, members| !members.iter().any(|m| remove.contains(m)));
         {
-            let ctx = self.ctx_with(&warn);
+            let agents = self.agent_context();
+            let ctx = self.ctx_with(&warn, &agents);
             for (_, i) in &gone {
                 entries::stop_autostart(&ctx, &i.current.entries);
                 entries::remove(&ctx, &i.current.applied)?;
@@ -887,6 +963,59 @@ impl Installer {
         Ok(changes)
     }
 
+    /// Changes the provider, endpoint, model and key of Taco's agent that is installed, and writes its entries again.
+    pub fn reconfigure_taco(&mut self, choice: TacoChoice, key: Option<String>) -> Result<()> {
+        self.lock()?;
+        let inst = self
+            .state
+            .packages
+            .get(agents::TACO_PACKAGE)
+            .cloned()
+            .ok_or_else(|| Error::NotInstalled(agents::TACO_PACKAGE.to_string()))?;
+        self.set_taco(choice.clone(), key);
+        let mut next = self.state.clone();
+        next.taco_agent = Some(choice);
+        let dir = self.layout.package_dir(agents::TACO_PACKAGE, &inst.current.version);
+        let warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
+        let applied =
+            entries::apply(&self.ctx_with(&warn, &self.agent_context_of(&next)), &dir, &inst.current.entries)?;
+        if let Some(i) = next.packages.get_mut(agents::TACO_PACKAGE) {
+            i.current.applied = applied;
+        }
+        self.state = next;
+        self.save()
+    }
+
+    // ---- the Android app ----
+
+    /// The Android app of the feed, downloaded and checked, as `cache/taco-android-<version>.apk`. The file stays
+    /// in the cache until [`Installer::discard_android_apk`] or the next call.
+    pub fn fetch_android_apk(&mut self, feed: &Feed) -> Result<AndroidApk> {
+        self.lock()?;
+        let p = feed
+            .package(crate::android::PACKAGE_ID)
+            .ok_or_else(|| Error::UnknownPackage(crate::android::PACKAGE_ID.into()))?;
+        let target = p
+            .targets
+            .get(crate::android::TARGET)
+            .ok_or_else(|| Error::NoTarget { id: p.id.clone(), triple: crate::android::TARGET.into() })?;
+        self.emit(Event::Begin { id: p.id.clone(), version: p.version.clone(), size: target.size });
+        let archive_path = self.fetch_archive(&p.id, &target.url, &target.sha256, target.size)?;
+        let apk = self.layout.cache_dir().join(format!("taco-android-{}.apk", p.version));
+        fs::copy(&archive_path, &apk).ctx(|| format!("write {}", apk.display()))?;
+        if !self.opts.keep_downloads {
+            let _ = fs::remove_file(&archive_path);
+        }
+        Ok(AndroidApk { version: p.version.clone(), path: apk })
+    }
+
+    /// Removes the APK that `fetch_android_apk` made, unless downloads are kept.
+    pub fn discard_android_apk(&self, apk: &AndroidApk) {
+        if !self.opts.keep_downloads {
+            let _ = fs::remove_file(&apk.path);
+        }
+    }
+
     // ---- roll back ----
 
     /// Switches a package back to the version it had before the last update. The version it leaves becomes the
@@ -901,7 +1030,7 @@ impl Installer {
             return Err(Error::Other(format!("the files of {id} {} are damaged; run repair first", prev.version)));
         }
         let warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
-        let applied = entries::apply(&self.ctx_with(&warn), &dir, &prev.entries)?;
+        let applied = entries::apply(&self.ctx_with(&warn, &self.agent_context()), &dir, &prev.entries)?;
         let mut restored = prev.clone();
         restored.applied = applied;
         let stale: Vec<Applied> =
@@ -916,10 +1045,11 @@ impl Installer {
         if let Err(e) = self.save() {
             self.state.packages.insert(id.to_string(), inst.clone());
             let old_dir = self.layout.package_dir(id, &inst.current.version);
-            let _ = entries::apply(&self.ctx_with(&warn), &old_dir, &inst.current.entries);
+            let _ = entries::apply(&self.ctx_with(&warn, &self.agent_context()), &old_dir, &inst.current.entries);
             return Err(e);
         }
-        let ctx = self.ctx_with(&warn);
+        let agents = self.agent_context();
+        let ctx = self.ctx_with(&warn, &agents);
         let _ = entries::remove(&ctx, &stale);
         entries::restart_autostart(&ctx, &dir, &restored.entries);
         self.refresh_product();
@@ -965,7 +1095,7 @@ impl Installer {
             if !dir.is_dir() {
                 continue;
             }
-            match entries::apply(&self.ctx_with(&warn), &dir, &inst.current.entries) {
+            match entries::apply(&self.ctx_with(&warn, &self.agent_context()), &dir, &inst.current.entries) {
                 Ok(applied) => inst.current.applied = applied,
                 Err(e) => report.problems.push(format!("{id}: entries: {e}")),
             }
@@ -1033,7 +1163,7 @@ impl Installer {
         };
         if let Some(own) = &own {
             let warn = |m: &str| (self.reporter)(&Event::Note(m.to_string()));
-            let _ = entries::remove(&self.ctx_with(&warn), &own.current.applied);
+            let _ = entries::remove(&self.ctx_with(&warn, &self.agent_context()), &own.current.applied);
             self.save()?;
         }
         let root = self.layout.root.clone();
@@ -1076,6 +1206,7 @@ impl Installer {
                 .filter(|(id, i)| i.explicit && !in_workload.contains(id))
                 .map(|(id, _)| id.clone())
                 .collect(),
+            taco_agent: self.state.taco_agent.clone(),
         }
     }
 }

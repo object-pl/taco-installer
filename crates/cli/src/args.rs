@@ -66,6 +66,13 @@ pub enum Command {
         /// A taco.installconfig written by `export`
         #[arg(long, value_name = "FILE")]
         config: Option<PathBuf>,
+        #[command(flatten)]
+        taco: TacoArgs,
+    },
+    /// Change the provider, endpoint, model or key of the Taco agent that is installed
+    TacoAgent {
+        #[command(flatten)]
+        taco: TacoArgs,
     },
     /// Update installed packages (the installer updates itself first)
     Update {
@@ -94,7 +101,7 @@ pub enum Command {
     },
     /// Write the workloads, packages and channel to a taco.installconfig
     Export { file: PathBuf },
-    /// Android devices (comes in phase I3)
+    /// Android devices
     Android {
         #[command(subcommand)]
         command: AndroidCommand,
@@ -103,11 +110,42 @@ pub enum Command {
 
 #[derive(Subcommand)]
 pub enum AndroidCommand {
-    /// Install the Android app over adb
+    /// Install or update the Android app over adb (needs adb on the PATH, or TACO_ADB)
     Install {
-        #[arg(long)]
+        /// The serial of the device, from `adb devices` (needed when several are connected)
+        #[arg(long, value_name = "SERIAL")]
         device: Option<String>,
+        /// Uninstall an old build that is signed with another key without asking (only the Taco app is removed)
+        #[arg(long)]
+        allow_uninstall: bool,
     },
+    /// List the devices adb sees and the version of the app on each
+    List,
+}
+
+/// What Taco's own agent needs: a provider, an endpoint and a model. A key is read from a variable or a file, never
+/// from the command line.
+#[derive(Args, Default, Clone)]
+pub struct TacoArgs {
+    /// `openai` (any OpenAI-compatible server with tool calling; the default) or `anthropic`
+    #[arg(long, value_name = "NAME")]
+    pub taco_provider: Option<String>,
+    /// Base address of the model server, for example http://192.0.2.10:8000/v1 (not needed for anthropic)
+    #[arg(long, value_name = "URL")]
+    pub taco_endpoint: Option<String>,
+    /// Model id the server knows (not needed for anthropic)
+    #[arg(long, value_name = "ID")]
+    pub taco_model: Option<String>,
+    /// Size of the model's window in tokens (the agent assumes 32768 without it)
+    #[arg(long, value_name = "N")]
+    pub taco_context_tokens: Option<u32>,
+    /// Name of an environment variable that holds the API key (stored in machine.toml, in the entry of the agent,
+    /// as TACO_AGENT_KEY, or as ANTHROPIC_API_KEY for the provider anthropic)
+    #[arg(long, value_name = "VAR", conflicts_with = "taco_key_file")]
+    pub taco_key_env: Option<String>,
+    /// File whose first line is the API key (stored the same way)
+    #[arg(long, value_name = "FILE")]
+    pub taco_key_file: Option<PathBuf>,
 }
 
 /// The engine options for these arguments, without the saved settings.
@@ -122,6 +160,8 @@ pub fn options_without_saved(g: &Global) -> Options {
         installer_exe: std::env::current_exe().ok(),
         proxy: g.proxy.clone(),
         cancel: None,
+        taco_agent: None,
+        adb: None,
     }
 }
 

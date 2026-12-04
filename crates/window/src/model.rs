@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
 use taco_installer_engine::job::{Job, Outcome};
-use taco_installer_engine::{Event, Feed, Options, Plan, PlanItem, Settings, host_triple};
+use taco_installer_engine::{Event, Feed, Options, Plan, PlanItem, Settings, TacoChoice, TacoSetup, host_triple};
 use taco_ui::widgets::{InputState, TabsState};
 use taco_ui::{Cx, Entity};
 
-use crate::worker::{Failure, Reply, Request, Row, Snapshot};
+use crate::worker::{AndroidInfo, Failure, Reply, Request, Row, Snapshot};
 
 /// The screens of the window. Each is a tab; Modify and Progress are reached from buttons as well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,8 +71,17 @@ pub enum PlanState {
 /// What a button of the Installed screen asks to confirm first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirm {
-    Remove { id: String, title: String },
+    Remove {
+        id: String,
+        title: String,
+    },
     RemoveAll,
+    /// The device has an old build with another signature; removing it deletes the app data on the device.
+    AndroidReplace {
+        serial: String,
+        label: String,
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -133,6 +142,12 @@ pub struct App {
     pub modify_tabs: Entity<TabsState>,
     pub proxy: Entity<InputState>,
     pub root: Entity<InputState>,
+    /// The fields for Taco's agent: provider (openai or anthropic), endpoint, model id, context tokens and an optional key.
+    pub taco_provider: Entity<InputState>,
+    pub taco_endpoint: Entity<InputState>,
+    pub taco_model: Entity<InputState>,
+    pub taco_context: Entity<InputState>,
+    pub taco_key: Entity<InputState>,
     pub scroll: [Entity<taco_ui::widgets::Scroll>; 5],
 }
 
@@ -159,6 +174,12 @@ pub struct Model {
     last_job: Option<Job>,
     /// Status messages, newest last; the status bar speaks the last one.
     pub messages: Vec<String>,
+    /// Android devices, once adb was asked.
+    pub android: Option<AndroidInfo>,
+    /// What the person typed for Taco's agent when they applied a change that installs it.
+    taco: Option<TacoSetup>,
+    /// The label of the device that the progress screen is about, while an Android install runs.
+    pub android_label: Option<String>,
     /// Set by the window program when it has to close for an update of the installer.
     pub relaunch: Option<(PathBuf, String)>,
 }
@@ -177,6 +198,9 @@ pub struct Vm {
     pub message: Option<String>,
     pub settings: Settings,
     pub busy: bool,
+    pub android: Option<AndroidInfo>,
+    /// The Modify screen would install Taco's agent and has nothing for it yet: the fields for provider, endpoint and model.
+    pub needs_taco: bool,
 }
 
 #[derive(Clone)]
@@ -186,6 +210,7 @@ pub struct SnapshotView {
     pub installed: Vec<Row>,
     pub installer_version: Option<String>,
     pub running_editor: Vec<u32>,
+    pub taco_agent: Option<TacoChoice>,
 }
 
 impl Model {
@@ -211,6 +236,9 @@ impl Model {
             last_job: None,
             messages: Vec::new(),
             relaunch: None,
+            android: None,
+            taco: None,
+            android_label: None,
         }
     }
 
@@ -227,7 +255,55 @@ impl Model {
             o.proxy = self.settings.proxy.clone();
         }
         o.keep_downloads |= self.settings.keep_downloads;
+        if self.taco.is_some() {
+            o.taco_agent = self.taco.clone();
+        }
         o
+    }
+
+    /// Whether the ticks would install Taco's agent while nothing is known about its provider, endpoint and model.
+    pub fn needs_taco(&self) -> bool {
+        self.selected.contains(taco_installer_engine::agents::TACO_PACKAGE)
+            && !self.is_installed(taco_installer_engine::agents::TACO_PACKAGE)
+            && self.snapshot.as_ref().is_none_or(|s| s.taco_agent.is_none())
+            && self.taco.is_none()
+    }
+
+    /// Remembers what the person typed for Taco's agent; the next job passes it to the engine.
+    pub fn set_taco(&mut self, setup: TacoSetup) {
+        self.taco = Some(setup);
+    }
+
+    /// Asks adb again which devices are connected.
+    pub fn rescan_android(&mut self) {
+        self.android = None;
+        self.busy += 1;
+        let _ = self.tx.send(Request::AndroidScan(Box::new(self.options())));
+    }
+
+    /// Installs or updates the app on a device. `allow_uninstall` is the answer to the question about an old build.
+    pub fn start_android(&mut self, serial: &str, label: &str, allow_uninstall: bool) {
+        let FeedState::Ready(feed) = self.feed.clone() else {
+            self.say("The feed is not read yet.");
+            return;
+        };
+        self.confirm = None;
+        self.android_label = Some(label.to_string());
+        self.progress = ProgressState {
+            title: format!("Installing the app on {label}"),
+            rows: Vec::new(),
+            running: true,
+            ending: None,
+        };
+        self.busy += 1;
+        self.say(format!("Installing the app on {label}..."));
+        let _ = self.tx.send(Request::AndroidInstall {
+            opts: Box::new(self.options()),
+            feed,
+            serial: serial.to_string(),
+            label: label.to_string(),
+            allow_uninstall,
+        });
     }
 
     pub fn is_installed(&self, id: &str) -> bool {
@@ -247,6 +323,7 @@ impl Model {
                 installed: s.installed.clone(),
                 installer_version: s.installer_version.clone(),
                 running_editor: s.running_editor.clone(),
+                taco_agent: s.taco_agent.clone(),
             }),
             feed: self.feed.clone(),
             selected: self.selected.clone(),
@@ -257,6 +334,8 @@ impl Model {
             message: self.messages.last().cloned(),
             settings: self.settings.clone(),
             busy: self.busy > 0,
+            android: self.android.clone(),
+            needs_taco: self.needs_taco(),
         }
     }
 
@@ -273,6 +352,8 @@ impl Model {
         self.feed = FeedState::Loading;
         self.busy += 1;
         let _ = self.tx.send(Request::Refresh(Box::new(self.options())));
+        self.busy += 1;
+        let _ = self.tx.send(Request::AndroidScan(Box::new(self.options())));
     }
 
     /// Asks the worker what the ticked packages would download and take on the disk.
@@ -502,6 +583,41 @@ impl Model {
                 // The installed list and the feed comparison are read again from disk.
                 self.selection_touched = false;
                 self.refresh();
+                return Some(Screen::Progress);
+            }
+            Reply::Android(info) => {
+                self.busy = self.busy.saturating_sub(1);
+                self.android = Some(info);
+            }
+            Reply::AndroidAsk { serial, label, message } => {
+                self.busy = self.busy.saturating_sub(1);
+                self.progress.running = false;
+                self.progress.rows.clear();
+                self.android_label = None;
+                self.say(message.clone());
+                self.confirm = Some(Confirm::AndroidReplace { serial, label, message });
+                return Some(Screen::Installed);
+            }
+            Reply::AndroidDone { label, result } => {
+                self.busy = self.busy.saturating_sub(1);
+                self.progress.running = false;
+                self.android_label = None;
+                let ending = match result {
+                    Ok(text) => {
+                        for row in &mut self.progress.rows {
+                            row.step = Step::Done("installed".into());
+                        }
+                        Ending::Finished(text)
+                    }
+                    Err(e) => Ending::Failed(e.message),
+                };
+                let text = match &ending {
+                    Ending::Finished(s) | Ending::Failed(s) => s.clone(),
+                    _ => format!("Done with {label}."),
+                };
+                self.say(text);
+                self.progress.ending = Some(ending);
+                self.rescan_android();
                 return Some(Screen::Progress);
             }
             Reply::SelfUpdated { exe, version } => {

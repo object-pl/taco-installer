@@ -7,10 +7,85 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use args::{AndroidCommand, Cli, Command, Global, options, options_without_saved};
+use args::{AndroidCommand, Cli, Command, Global, TacoArgs, options, options_without_saved};
 use clap::Parser;
+use taco_installer_engine::android::{self, AppResult, DeviceState};
 use taco_installer_engine::job::{self, Job, Outcome};
-use taco_installer_engine::{Error, Event, Feed, InstallConfig, Installer, WINDOW_NAME, host_triple};
+use taco_installer_engine::{Error, Event, Feed, InstallConfig, Installer, TacoChoice, WINDOW_NAME, host_triple};
+
+/// The key named by a variable or a file, never printed. The first line of a file, trimmed; empty is no key.
+fn read_key(env: &Option<String>, file: &Option<std::path::PathBuf>) -> Result<Option<String>> {
+    Ok(match (env, file) {
+        (Some(var), _) => Some(std::env::var(var).with_context(|| format!("the variable {var} is not set"))?),
+        (None, Some(file)) => {
+            let text = std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
+            Some(text.lines().next().unwrap_or("").trim().to_string())
+        }
+        (None, None) => None,
+    }
+    .filter(|k| !k.is_empty()))
+}
+
+/// The provider, endpoint, model and key given on the command line. `Ok(None)` when none is given. A key alone
+/// is fine: it goes to the choice that is there already.
+fn taco_from_args(a: &TacoArgs) -> Result<Option<(Option<TacoChoice>, Option<String>)>> {
+    let key = read_key(&a.taco_key_env, &a.taco_key_file)?;
+    let any = a.taco_provider.is_some()
+        || a.taco_endpoint.is_some()
+        || a.taco_model.is_some()
+        || a.taco_context_tokens.is_some();
+    let choice = if any {
+        Some(TacoChoice::new(
+            a.taco_provider.as_deref().unwrap_or(""),
+            a.taco_endpoint.as_deref().unwrap_or(""),
+            a.taco_model.as_deref().unwrap_or(""),
+            a.taco_context_tokens,
+        )?)
+    } else {
+        None
+    };
+    Ok(if choice.is_none() && key.is_none() { None } else { Some((choice, key)) })
+}
+
+fn at_terminal() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+fn ask_line(question: &str) -> Option<String> {
+    eprint!("{question}");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    match std::io::stdin().lock().read_line(&mut line) {
+        Ok(n) if n > 0 => Some(line.trim().to_string()),
+        _ => None,
+    }
+}
+
+/// Asks for the provider, the endpoint and the model of the Taco agent at a terminal.
+fn ask_taco() -> Option<TacoChoice> {
+    eprintln!(
+        "The Taco agent talks to an OpenAI-compatible server with tool calling (a vLLM or Ollama on your network),"
+    );
+    eprintln!(
+        "or to the Anthropic API (provider anthropic). A key is not asked for; give one with --taco-key-env or --taco-key-file."
+    );
+    let provider = ask_line("Provider, openai or anthropic (empty: openai): ")?;
+    let anthropic = provider.eq_ignore_ascii_case("anthropic");
+    let (url_question, model_question) = if anthropic {
+        ("Address of the API (empty: the agent's default): ", "Model id (empty: the agent's default): ")
+    } else {
+        ("Address of the server (for example http://192.0.2.10:8000/v1): ", "Model id: ")
+    };
+    let url = ask_line(url_question)?;
+    let model = ask_line(model_question)?;
+    match TacoChoice::new(&provider, &url, &model, None) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            eprintln!("{e}");
+            None
+        }
+    }
+}
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -116,14 +191,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let feed = installer.fetch_feed()?;
             print_available(&installer, &feed);
         }
-        Command::Install { workloads, packages, config } => {
+        Command::Install { workloads, packages, config, taco } => {
             let (mut workloads, mut packages) = (workloads, packages);
             let mut opts = options_without_saved(g);
+            let mut taco_choice = None;
+            let taco_given = taco_from_args(&taco)?;
             if let Some(path) = config {
                 let text = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
                 let c = InstallConfig::parse(&text)?;
                 workloads.extend(c.workloads);
                 packages.extend(c.packages);
+                taco_choice = c.taco_agent;
                 if opts.channel.is_none() {
                     opts.channel = Some(c.channel);
                 }
@@ -134,7 +212,37 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut installer = Installer::open(taco_installer_engine::settings::with_saved(opts))?;
             let quiet = g.quiet;
             installer.set_reporter(Box::new(move |e| report(e, quiet)));
-            let out = run_job(g, &mut installer, None, &Job::Install { workloads, packages })?;
+            let taco_key = taco_given.as_ref().and_then(|(_, k)| k.clone());
+            let taco_now = taco_given
+                .and_then(|(c, _)| c)
+                .or(taco_choice)
+                .or_else(|| taco_key.as_ref().and_then(|_| installer.taco_choice()));
+            if let Some(c) = &taco_now {
+                installer.set_taco(c.clone(), taco_key.clone());
+            }
+            let job = Job::Install { workloads, packages };
+            let out = loop {
+                match run_job(g, &mut installer, None, &job) {
+                    Err(e)
+                        if matches!(e.downcast_ref::<Error>(), Some(Error::TacoNeeded))
+                            && at_terminal()
+                            && !g.quiet =>
+                    {
+                        match ask_taco() {
+                            Some(c) => installer.set_taco(c, taco_key.clone()),
+                            None => return Err(e),
+                        }
+                    }
+                    other => break other?,
+                }
+            };
+            // An installed agent that this run did not touch gets the new server, model or key.
+            if let Some(c) = taco_now
+                && installer.state().packages.contains_key("taco-agent")
+                && !out.changes.iter().any(|c| c.id == "taco-agent")
+            {
+                installer.reconfigure_taco(c, taco_key)?;
+            }
             if out.changes.is_empty() && !g.quiet {
                 println!("everything asked for is installed already");
             }
@@ -194,10 +302,22 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("wrote {}", file.display());
             }
         }
-        Command::Android { command: AndroidCommand::Install { .. } } => {
-            eprintln!("android install is not available yet; it comes in phase I3 of the installer");
-            return Ok(ExitCode::FAILURE);
+        Command::TacoAgent { taco } => {
+            let Some((choice, key)) = taco_from_args(&taco)? else {
+                bail!(
+                    "give --taco-endpoint and --taco-model (and --taco-provider), or --taco-key-env / --taco-key-file"
+                );
+            };
+            let mut installer = open(g)?;
+            let choice = choice
+                .or_else(|| installer.taco_choice())
+                .context("nothing is set yet: give --taco-endpoint and --taco-model")?;
+            installer.reconfigure_taco(choice, key)?;
+            if !g.quiet {
+                println!("the Taco agent now uses the settings in the entries of machine.toml");
+            }
         }
+        Command::Android { command } => return android_command(g, command),
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -221,4 +341,76 @@ fn print_available(installer: &Installer, feed: &Feed) {
         };
         println!("  {} {} - {state}", p.id, p.version);
     }
+}
+
+fn android_command(g: &Global, command: AndroidCommand) -> Result<ExitCode> {
+    let adb = android::find_adb()?;
+    match command {
+        AndroidCommand::List => {
+            let devices = adb.devices()?;
+            if devices.is_empty() {
+                println!("no device is connected");
+            }
+            for d in &devices {
+                let app = match (&d.state,) {
+                    (DeviceState::Ready,) => match adb.installed_version(&d.serial)? {
+                        Some(v) => format!("app {v}"),
+                        None => "app not installed".to_string(),
+                    },
+                    _ => format!("{:?}", d.state),
+                };
+                println!("{}  {app}", d.label());
+            }
+        }
+        AndroidCommand::Install { device, allow_uninstall } => {
+            let devices = adb.devices()?;
+            let target = android::choose_device(&devices, device.as_deref())?;
+            let mut installer = open(g)?;
+            let feed = installer.fetch_feed()?;
+            let offered = feed
+                .package(android::PACKAGE_ID)
+                .map(|p| p.version.clone())
+                .with_context(|| format!("the {} feed has no {} package", feed.channel, android::PACKAGE_ID))?;
+            let have = adb.installed_version(&target.serial)?;
+            if !g.quiet {
+                match &have {
+                    Some(v) => println!("{} has the app {v}; the feed has {offered}", target.label()),
+                    None => println!("{} has no Taco app yet; the feed has {offered}", target.label()),
+                }
+            }
+            let apk = installer.fetch_android_apk(&feed)?;
+            let mut confirm = |text: &str| {
+                eprintln!("{text}");
+                if allow_uninstall {
+                    eprintln!("--allow-uninstall is given: removing it.");
+                    return true;
+                }
+                if !at_terminal() {
+                    eprintln!("Not at a terminal: nothing was changed. Run again with --allow-uninstall to do it.");
+                    return false;
+                }
+                ask_line("Uninstall the old app and install this one? [y/N] ")
+                    .is_some_and(|a| a.eq_ignore_ascii_case("y") || a.eq_ignore_ascii_case("yes"))
+            };
+            let result = android::install_app(&adb, &target.serial, &apk.path, &mut confirm);
+            installer.discard_android_apk(&apk);
+            match result? {
+                AppResult::Installed { replaced_old_build } => {
+                    if !g.quiet {
+                        if replaced_old_build {
+                            println!("removed the old build and installed the app {}", apk.version);
+                        } else {
+                            println!("installed the app {} on {}", apk.version, target.label());
+                        }
+                        println!("{}", android::PAIRING_HINT);
+                    }
+                }
+                AppResult::Declined => {
+                    eprintln!("the app on the device was left as it is");
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }

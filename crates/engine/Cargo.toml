@@ -25,12 +25,14 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tar = { version = "0.4", default-features = false }
 ruzstd = "0.9"
+# Edits machine.toml and keeps what the user wrote: comments, order, other tables. MIT OR Apache-2.0.
+toml_edit = "0.25"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
 mslnk = "0.1"
-# Process list (is the editor running), PATH change broadcast. MIT OR Apache-2.0.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+# Process list (is the editor running), PATH change broadcast, the Desktop folder (SHGetKnownFolderPath). MIT OR Apache-2.0.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_Console", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Com"] }
 
 [dev-dependencies]
 tempfile = "3"

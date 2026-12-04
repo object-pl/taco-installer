@@ -45,6 +45,11 @@ pub fn new_shell(options: Options) -> Window {
         modify_tabs: cx.new_entity(TabsState { active: "workloads".into() }),
         proxy: cx.new_entity(InputState::new(&saved_proxy)),
         root: cx.new_entity(InputState::new("")),
+        taco_provider: cx.new_entity(InputState::new("openai")),
+        taco_endpoint: cx.new_entity(InputState::new("")),
+        taco_model: cx.new_entity(InputState::new("")),
+        taco_context: cx.new_entity(InputState::new("")),
+        taco_key: cx.new_entity(InputState::new("")),
         scroll: std::array::from_fn(|_| cx.new_entity(Scroll::default())),
     };
     let ui = Ui::new(cx, default_keymap(), TITLE);
@@ -71,9 +76,23 @@ pub fn run(options: Options) -> Result<(), String> {
     let host = taco_platform_winit::Options {
         title: TITLE.to_owned(),
         size: (1100.0, 780.0),
+        icon: window_icon(),
         ..taco_platform_winit::Options::default()
     };
     taco_platform_windows::run(window.shell, host).map_err(|e| e.to_string())
+}
+
+/// The installer mark (the taco with a gear), the 32 px frame of `assets/taco-installer.ico` (the file that is also the icon of the programs), for the
+/// title bar and the taskbar button.
+fn window_icon() -> Option<taco_platform_winit::WindowIcon> {
+    const ICO: &[u8] = include_bytes!("../../../assets/taco-installer.ico");
+    const SIDE: u32 = 32;
+    let le16 = |at: usize| u16::from_le_bytes([ICO[at], ICO[at + 1]]) as usize;
+    let le32 = |at: usize| u32::from_le_bytes([ICO[at], ICO[at + 1], ICO[at + 2], ICO[at + 3]]) as usize;
+    let dir = (0..le16(4)).map(|i| 6 + 16 * i).find(|d| ICO[*d] as u32 == SIDE)?;
+    let png = ICO.get(le32(dir + 12)..)?.get(..le32(dir + 8))?;
+    let image = taco_render::Image::from_png(png).ok()?;
+    Some(taco_platform_winit::WindowIcon { rgba: image.rgba().to_vec(), width: image.width(), height: image.height() })
 }
 
 /// Opens an address in the user's browser. Only `https://` addresses made of plain URL characters are opened.
@@ -102,4 +121,17 @@ pub fn open_url(url: &str) -> Result<(), String> {
 /// Whether this program was started by an update of the installer (it does not update itself again then).
 pub fn started_by_update() -> bool {
     std::env::var_os(UPDATED_ENV).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_icon_is_the_32_px_frame_of_the_bundled_ico() {
+        let icon = window_icon().expect("a frame of 32 px");
+        assert_eq!((icon.width, icon.height), (32, 32));
+        assert_eq!(icon.rgba.len(), 32 * 32 * 4);
+        assert!(icon.rgba.chunks(4).any(|p| p[3] == 255), "the mark has opaque pixels");
+    }
 }

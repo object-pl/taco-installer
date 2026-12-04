@@ -58,6 +58,10 @@ pub enum Error {
     Cancelled,
     #[error("{package} is running ({pids}); close it and try again")]
     EditorRunning { package: String, pids: String },
+    #[error(
+        "taco-agent needs the address of a model server and a model id (--taco-endpoint and --taco-model, or the fields of the window); provider anthropic needs neither"
+    )]
+    TacoNeeded,
     #[error("{0}")]
     Other(String),
 }

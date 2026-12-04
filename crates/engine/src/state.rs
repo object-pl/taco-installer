@@ -34,6 +34,9 @@ pub struct State {
     /// The installer's own package (`installer` block of the feed), in `installer/<version>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installer: Option<Installed>,
+    /// The provider, endpoint and model chosen for Taco's agent. The key, when there is one, is only in `machine.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taco_agent: Option<crate::agents::TacoChoice>,
 }
 
 fn one() -> u32 {

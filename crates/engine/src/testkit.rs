@@ -82,6 +82,8 @@ pub struct PackageSpec {
     pub entries: Option<Value>,
     /// The release notes address of the package.
     pub notes: Option<String>,
+    /// The archive is these bytes as they are (an APK), not a zip or tar.zst of `files`.
+    pub raw: Option<Vec<u8>>,
 }
 
 impl PackageSpec {
@@ -95,7 +97,30 @@ impl PackageSpec {
             wrong_sha256: false,
             entries: None,
             notes: None,
+            raw: None,
         }
+    }
+
+    /// `taco-agent`: a stand-in program of that name. It needs no other package.
+    pub fn taco_agent(version: &str) -> PackageSpec {
+        let mut p = PackageSpec::new("taco-agent", version);
+        p.files.push(program(if cfg!(windows) { "taco-agent.exe" } else { "taco-agent" }, "taco-agent", version));
+        p
+    }
+
+    /// `rust-analyzer`: a stand-in program of that name.
+    pub fn rust_analyzer(version: &str) -> PackageSpec {
+        let mut p = PackageSpec::new("rust-analyzer", version);
+        let name = if cfg!(windows) { "rust-analyzer.exe" } else { "rust-analyzer" };
+        p.files.push(program(name, "rust-analyzer", version));
+        p
+    }
+
+    /// `taco-android`: an APK that is a text naming its signer, which the fake adb of the tests reads.
+    pub fn android(version: &str, signer: &str) -> PackageSpec {
+        let mut p = PackageSpec::new("taco-android", version).only_target("aarch64-linux-android");
+        p.raw = Some(format!("fake-apk signer={signer} version={version}\n").into_bytes());
+        p
     }
 
     /// The editor: `taco` or `taco.exe`. On Linux the program is a script that prints its version.
@@ -148,12 +173,24 @@ impl PackageSpec {
     }
 
     pub fn archive_name(&self) -> String {
-        let ext = if self.triple.contains("windows") { "zip" } else { "tar.zst" };
+        let ext = if self.raw.is_some() {
+            "apk"
+        } else if self.triple.contains("windows") {
+            "zip"
+        } else {
+            "tar.zst"
+        };
         format!("{}-{}-{}.{ext}", self.id, self.version, self.triple)
     }
 
     pub fn archive(&self) -> Vec<u8> {
-        if self.triple.contains("windows") { make_zip(&self.files) } else { make_tar_zst(&self.files) }
+        if let Some(raw) = &self.raw {
+            raw.clone()
+        } else if self.triple.contains("windows") {
+            make_zip(&self.files)
+        } else {
+            make_tar_zst(&self.files)
+        }
     }
 }
 

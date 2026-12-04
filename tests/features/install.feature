@@ -23,10 +23,10 @@ Feature: Installing from the signed feed
   Scenario: A single package comes with the packages it depends on
     Given a signed stable feed with the editor workload at version "1.0.0"
     And the feed also offers "node-runtime" at version "20.0.0"
-    And the feed also offers "agent-kilo" at version "1.0.0" depending on "node-runtime"
-    When I run "install --package agent-kilo"
+    And the feed also offers "example-tool" at version "1.0.0" depending on "node-runtime"
+    When I run "install --package example-tool"
     Then the command succeeds
-    And the package "agent-kilo" is installed at version "1.0.0"
+    And the package "example-tool" is installed at version "1.0.0"
     And the package "node-runtime" is installed at version "20.0.0"
     And the package "taco-editor" is not installed
 
@@ -51,8 +51,3 @@ Feature: Installing from the signed feed
     When I run "list --available"
     Then the output contains "rust-analyzer 2026.1.0 - available"
     And the output contains "taco-editor 1.0.0 - installed"
-
-  Scenario: The Android command says that it comes later
-    When I run "android install"
-    Then the command fails
-    And the error contains "phase I3"

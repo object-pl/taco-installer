@@ -399,13 +399,16 @@ fn installed(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
     if let Some(n) = feed_problem(cx, app, vm) {
         items.push((n, 52.0));
     }
-    if let Some(c) = &vm.confirm {
+    if let Some(Confirm::AndroidReplace { serial, label, message }) = &vm.confirm {
+        items.push((android_confirm(cx, app, serial, label, message), 96.0));
+    } else if let Some(c) = &vm.confirm {
         let app2 = *app;
         let (message, job): (String, Job) = match c {
             Confirm::Remove { id, title } => (
                 format!("Remove {title}? Its files and system entries are deleted; settings and keys stay."),
                 Job::Remove { ids: vec![id.clone()] },
             ),
+            Confirm::AndroidReplace { .. } => unreachable!("handled above"),
             Confirm::RemoveAll => {
                 let remove_settings = vm.remove_settings;
                 (
@@ -512,6 +515,7 @@ fn installed(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
             }
         }
     }
+    items.extend(android_items(cx, app, vm));
     let n = items.len() as f32;
     for (e, h) in items {
         height += h;
@@ -787,6 +791,67 @@ fn modify(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
         lines.push(muted(cx, format!("Removes {id}")));
     }
 
+    // Taco's agent: provider, endpoint and model are asked the same way before anything starts.
+    let mut taco_fields: Vec<Element> = Vec::new();
+    if vm.needs_taco {
+        let config = vm
+            .snapshot
+            .as_ref()
+            .and_then(|s| taco_installer_engine::Layout::detect(Some(&s.root)).ok())
+            .map(|l| l.config_dir)
+            .unwrap_or_default();
+        let field = |cx: &mut Cx,
+                     id: &'static str,
+                     label: &str,
+                     placeholder: &str,
+                     state: &Entity<taco_ui::widgets::InputState>| {
+            div().row().items_center().gap(GAP).child(plain(cx, label)).child(
+                taco_ui::widgets::input(cx, Id::new(id), label, placeholder, state, InputHooks::default()).grow(1.0),
+            )
+        };
+        taco_fields.push(plain(
+            cx,
+            "Taco agent: it talks to an OpenAI-compatible server with tool calling, or to the Anthropic API.",
+        ));
+        taco_fields.push(field(cx, "taco-provider", "Taco agent provider", "openai or anthropic", &app.taco_provider));
+        taco_fields.push(field(
+            cx,
+            "taco-endpoint",
+            "Taco agent server address",
+            "http://192.0.2.10:8000/v1",
+            &app.taco_endpoint,
+        ));
+        taco_fields.push(field(
+            cx,
+            "taco-model",
+            "Taco agent model id",
+            "the model id the server knows",
+            &app.taco_model,
+        ));
+        taco_fields.push(field(
+            cx,
+            "taco-context",
+            "Taco agent context tokens (optional)",
+            "32768 if left empty",
+            &app.taco_context,
+        ));
+        taco_fields.push(field(
+            cx,
+            "taco-key",
+            "Taco agent API key (optional)",
+            "leave empty if the server needs none",
+            &app.taco_key,
+        ));
+        taco_fields.push(muted(
+            cx,
+            format!(
+                "The address, model and context size are written as options of [agents.kinds.taco] in machine.toml in {} and {}. A key is stored only in the env table of that entry, as plain text, and it is shown as typed here. The anthropic provider needs no address or model.",
+                config.join("node").display(),
+                config.display()
+            ),
+        ));
+    }
+
     let nothing_installed = vm.snapshot.as_ref().is_none_or(|s| s.installed.is_empty());
     let location = if nothing_installed {
         let state = app.root;
@@ -812,6 +877,30 @@ fn modify(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
         if can_apply { ButtonKind::Primary } else { ButtonKind::Secondary },
         move |cx| {
             let root = a.typed_root(cx);
+            if a.with(cx, |m| m.needs_taco()) {
+                let (provider, url, model, context, key) = (
+                    cx.read(&a.taco_provider, |s| s.text.clone()),
+                    cx.read(&a.taco_endpoint, |s| s.text.clone()),
+                    cx.read(&a.taco_model, |s| s.text.clone()),
+                    cx.read(&a.taco_context, |s| s.text.trim().to_string()),
+                    cx.read(&a.taco_key, |s| s.text.trim().to_string()),
+                );
+                let tokens = if context.is_empty() { Ok(None) } else { context.parse::<u32>().map(Some) };
+                let Ok(tokens) = tokens else {
+                    a.with(cx, |m| m.say("The Taco agent context size must be a whole number of tokens."));
+                    return;
+                };
+                match taco_installer_engine::TacoChoice::new(&provider, &url, &model, tokens) {
+                    Ok(choice) => {
+                        let key = (!key.is_empty()).then_some(key);
+                        a.with(cx, |m| m.set_taco(taco_installer_engine::TacoSetup { choice, key }));
+                    }
+                    Err(e) => {
+                        a.with(cx, |m| m.say(format!("The Taco agent needs a server and a model first: {e}")));
+                        return;
+                    }
+                }
+            }
             let started = a.with(cx, |m| m.apply_modify(root));
             if started {
                 a.go(cx, Screen::Progress);
@@ -839,6 +928,7 @@ fn modify(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
         .bg(t.panel)
         .border(t.line)
         .children(lines)
+        .children(taco_fields)
         .child(location)
         .child(buttons.mt(4.0))
         .access(Access::new(Role::Group).label("What this change does"));
@@ -1102,4 +1192,171 @@ fn settings(cx: &mut Cx, app: &App, vm: &Vm) -> Element {
     scroll_area(cx, Id::new("settings-scroll"), &app.scroll[4], 690.0, col)
         .grow(1.0)
         .access(Access::new(Role::Group).label("Settings"))
+}
+
+// ---- Android devices ----
+
+fn android_confirm(cx: &Cx, app: &App, serial: &str, label: &str, message: &str) -> Element {
+    let (yes_app, no_app) = (*app, *app);
+    let (serial, label) = (serial.to_string(), label.to_string());
+    notice(
+        cx,
+        "android-confirm",
+        Icon::Warning,
+        message,
+        vec![
+            action(
+                cx,
+                Id::new("android-confirm-yes"),
+                Icon::Remove,
+                "Uninstall and install",
+                &format!("Uninstall the old app on {label} and install the new one"),
+                ButtonKind::Primary,
+                move |cx| {
+                    let (serial, label) = (serial.clone(), label.clone());
+                    yes_app.with(cx, |m| m.start_android(&serial, &label, true));
+                    yes_app.go(cx, Screen::Progress);
+                },
+            ),
+            action(
+                cx,
+                Id::new("android-confirm-no"),
+                Icon::Back,
+                "Keep the old app",
+                "Keep the old app on the device",
+                ButtonKind::Secondary,
+                move |cx| {
+                    no_app.with(cx, |m| {
+                        m.confirm = None;
+                        m.say("The app on the device is left as it is.");
+                    })
+                },
+            ),
+        ],
+    )
+}
+
+fn recheck_button(cx: &Cx, app: &App, id: &'static str) -> Element {
+    let app = *app;
+    action(
+        cx,
+        Id::new(id),
+        Icon::Update,
+        "Check again",
+        "Check for Android devices again",
+        ButtonKind::Secondary,
+        move |cx| app.with(cx, |m| m.rescan_android()),
+    )
+}
+
+/// The section of the Installed screen about Android devices: adb is not bundled, so it may be missing.
+fn android_items(cx: &Cx, app: &App, vm: &Vm) -> Vec<(Element, f32)> {
+    let mut items: Vec<(Element, f32)> = vec![(heading(cx, "Android devices"), 28.0)];
+    let Some(info) = &vm.android else {
+        items.push((muted(cx, "Looking for adb and devices"), 20.0));
+        return items;
+    };
+    if let Some(problem) = &info.problem {
+        let app2 = *app;
+        let get = action(
+            cx,
+            Id::new("android-get-adb"),
+            Icon::Download,
+            "Get platform-tools",
+            "Open the download page of the Android platform-tools",
+            ButtonKind::Primary,
+            move |cx| {
+                let message = match crate::open_url(taco_installer_engine::android::GET_ADB) {
+                    Ok(()) => format!("Opened {}", taco_installer_engine::android::GET_ADB),
+                    Err(e) => format!("{} ({e})", taco_installer_engine::android::GET_ADB),
+                };
+                app2.with(cx, |m| m.say(message));
+            },
+        );
+        items.push((
+            notice(
+                cx,
+                "android-problem",
+                Icon::Warning,
+                problem,
+                vec![get, recheck_button(cx, app, "android-recheck")],
+            ),
+            110.0,
+        ));
+        return items;
+    }
+    if info.devices.is_empty() {
+        items.push((
+            paragraph(
+                cx,
+                "No device is connected. Enable USB debugging (or wireless debugging) on the tablet or phone and connect it.",
+            ),
+            40.0,
+        ));
+        items.push((div().row().child(recheck_button(cx, app, "android-recheck")), 28.0));
+        return items;
+    }
+    let offered = match &vm.feed {
+        FeedState::Ready(f) => f.package(taco_installer_engine::android::PACKAGE_ID).map(|p| p.version.clone()),
+        _ => None,
+    };
+    for d in &info.devices {
+        items.push((device_card(cx, app, d, offered.clone()), CARD_H));
+    }
+    items.push((div().row().child(recheck_button(cx, app, "android-recheck")), 28.0));
+    items
+}
+
+fn device_card(
+    cx: &Cx,
+    app: &App,
+    info: &taco_installer_engine::android::DeviceInfo,
+    offered: Option<String>,
+) -> Element {
+    use taco_installer_engine::android::DeviceState;
+    let d = &info.device;
+    let label = d.label();
+    let key = Id::new("device").with(&d.serial);
+    let (status, can_install) = match &d.state {
+        DeviceState::Ready => match (&info.app, &offered) {
+            (Some(h), Some(o)) if h == o => (format!("Taco app {h}. Up to date."), false),
+            (Some(h), Some(o)) => (format!("Taco app {h}. The feed has {o}."), true),
+            (None, Some(o)) => (format!("The Taco app is not installed. The feed has {o}."), true),
+            (Some(h), None) => (format!("Taco app {h}. The feed has no Android app."), false),
+            (None, None) => ("The Taco app is not installed. The feed has no Android app.".to_string(), false),
+        },
+        DeviceState::Unauthorized => (
+            "This device has not allowed this computer: accept \"Allow USB debugging\" on its screen, then check again."
+                .to_string(),
+            false,
+        ),
+        DeviceState::Offline => ("The device is offline: reconnect the cable, then check again.".to_string(), false),
+        DeviceState::Other(s) => (format!("The device is in the state \"{s}\" and cannot be used."), false),
+    };
+    let mut buttons = div().row().gap(GAP).items_center();
+    if can_install {
+        let (app, serial, label2) = (*app, d.serial.clone(), label.clone());
+        let verb = if info.app.is_some() { "Update" } else { "Install" };
+        buttons = buttons.child(action(
+            cx,
+            key.with("install"),
+            Icon::Download,
+            verb,
+            &format!("{verb} the app on {label}"),
+            ButtonKind::Primary,
+            move |cx| {
+                let (serial, label) = (serial.clone(), label2.clone());
+                app.with(cx, |m| m.start_android(&serial, &label, false));
+                app.go(cx, Screen::Progress);
+            },
+        ));
+    }
+    let body = div()
+        .col()
+        .gap(GAP)
+        .p(12.0)
+        .child(plain(cx, status))
+        .child(muted(cx, "After the install, open the pairing screen in the editor and scan its QR code with the app."))
+        .child(buttons);
+    panel(cx, key, &label, Vec::new(), body).h(CARD_H).no_shrink()
 }

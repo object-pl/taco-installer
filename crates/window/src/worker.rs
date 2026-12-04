@@ -6,8 +6,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
+use taco_installer_engine::android::{self, AppResult, DeviceInfo};
 use taco_installer_engine::job::{self, Job, Outcome};
-use taco_installer_engine::{Error, Event, Feed, Installer, InstallerOffer, Options, Plan, PlanItem};
+use taco_installer_engine::{Error, Event, Feed, Installer, InstallerOffer, Options, Plan, PlanItem, TacoChoice};
 
 /// One installed package, as the window shows it.
 #[derive(Debug, Clone)]
@@ -33,6 +34,8 @@ pub struct Snapshot {
     pub offer: Option<InstallerOffer>,
     /// Process ids of the running editor of this install.
     pub running_editor: Vec<u32>,
+    /// The provider, endpoint and model chosen for Taco's agent, when they were.
+    pub taco_agent: Option<TacoChoice>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,8 +65,29 @@ impl From<&Error> for JobError {
 
 pub enum Request {
     Refresh(Box<Options>),
-    Plan { opts: Box<Options>, feed: Arc<Feed>, workloads: Vec<String>, packages: Vec<String> },
-    Run { opts: Box<Options>, feed: Option<Arc<Feed>>, job: Job, cancel: Arc<AtomicBool> },
+    Plan {
+        opts: Box<Options>,
+        feed: Arc<Feed>,
+        workloads: Vec<String>,
+        packages: Vec<String>,
+    },
+    Run {
+        opts: Box<Options>,
+        feed: Option<Arc<Feed>>,
+        job: Job,
+        cancel: Arc<AtomicBool>,
+    },
+    /// Looks for adb and lists the devices with the version of the app on each.
+    AndroidScan(Box<Options>),
+    /// Installs the app from the feed on one device. `allow_uninstall` is the answer to the question about an old
+    /// build with another signature.
+    AndroidInstall {
+        opts: Box<Options>,
+        feed: Arc<Feed>,
+        serial: String,
+        label: String,
+        allow_uninstall: bool,
+    },
 }
 
 pub enum Reply {
@@ -75,6 +99,17 @@ pub enum Reply {
     Done {
         job: Job,
         result: Result<Outcome, JobError>,
+    },
+    Android(AndroidInfo),
+    /// The device has an old build with another signature; the person has to say whether it goes.
+    AndroidAsk {
+        serial: String,
+        label: String,
+        message: String,
+    },
+    AndroidDone {
+        label: String,
+        result: Result<String, JobError>,
     },
     /// The installer package was updated; this is the window program of the new version.
     SelfUpdated {
@@ -119,6 +154,10 @@ fn handle(request: Request, replies: &Sender<Reply>) {
             let _ = replies.send(Reply::Planned(plan));
         }
         Request::Run { opts, feed, job, cancel } => run(*opts, feed, job, cancel, replies),
+        Request::AndroidScan(opts) => android_scan(*opts, replies),
+        Request::AndroidInstall { opts, feed, serial, label, allow_uninstall } => {
+            android_install(*opts, feed, serial, label, allow_uninstall, replies)
+        }
     }
 }
 
@@ -134,6 +173,7 @@ fn refresh(opts: Options, replies: &Sender<Reply>) {
                 installer_version: None,
                 offer: None,
                 running_editor: Vec::new(),
+                taco_agent: None,
             })));
             return;
         }
@@ -176,6 +216,7 @@ fn refresh(opts: Options, replies: &Sender<Reply>) {
         installer_version: installer.installer_version(),
         offer,
         running_editor: installer.running_editor().iter().map(|r| r.pid).collect(),
+        taco_agent: installer.state().taco_agent.clone(),
     };
     let _ = replies.send(Reply::Refreshed(Box::new(snapshot)));
 }
@@ -205,4 +246,64 @@ fn run(mut opts: Options, feed: Option<Arc<Feed>>, job: Job, cancel: Arc<AtomicB
     })();
     let result = result.map_err(|e| JobError::from(&e));
     let _ = replies.send(Reply::Done { job, result });
+}
+
+/// What the window knows about Android devices.
+#[derive(Debug, Clone)]
+pub struct AndroidInfo {
+    /// Why adb cannot be used (not found, or it failed); `None` when it answered.
+    pub problem: Option<String>,
+    pub devices: Vec<DeviceInfo>,
+}
+
+fn android_scan(opts: Options, replies: &Sender<Reply>) {
+    let info = match open(opts, replies).and_then(|i| i.adb()).and_then(|adb| android::scan(&adb)) {
+        Ok(devices) => AndroidInfo { problem: None, devices },
+        Err(e) => AndroidInfo { problem: Some(e.to_string()), devices: Vec::new() },
+    };
+    let _ = replies.send(Reply::Android(info));
+}
+
+fn android_install(
+    opts: Options,
+    feed: Arc<Feed>,
+    serial: String,
+    label: String,
+    allow_uninstall: bool,
+    replies: &Sender<Reply>,
+) {
+    let mut asked: Option<String> = None;
+    let result = (|| -> Result<String, Error> {
+        let mut installer = open(opts, replies)?;
+        let adb = installer.adb()?;
+        let apk = installer.fetch_android_apk(&feed)?;
+        let mut confirm = |message: &str| {
+            if allow_uninstall {
+                true
+            } else {
+                asked = Some(message.to_string());
+                false
+            }
+        };
+        let outcome = android::install_app(&adb, &serial, &apk.path, &mut confirm);
+        installer.discard_android_apk(&apk);
+        Ok(match outcome? {
+            AppResult::Installed { replaced_old_build } => {
+                let old = if replaced_old_build { "removed the old build and " } else { "" };
+                format!("{old}installed the app {} on {label}. {}", apk.version, android::PAIRING_HINT)
+            }
+            AppResult::Declined => String::new(),
+        })
+    })();
+    match (result, asked) {
+        (Ok(text), None) => {
+            let _ = replies.send(Reply::AndroidDone { label, result: Ok(text) });
+        }
+        (Ok(_), Some(message)) => {
+            let _ = replies.send(Reply::AndroidAsk { serial, label, message });
+        }
+        (Err(e), _) => {
+            let _ = replies.send(Reply::AndroidDone { label, result: Err(JobError::from(&e)) });
+        }
+    }
 }
