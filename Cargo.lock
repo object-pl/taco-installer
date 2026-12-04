@@ -229,7 +229,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
  "x11rb",
 ]
 
@@ -883,7 +883,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2259,6 +2259,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "object-kit-apps"
+version = "0.2.0"
+source = "git+https://github.com/object-pl/object-kit-apps?tag=v0.2.0#f6ff835ac8e13f1a5363778f8ef5debbcb5b75d4"
+dependencies = [
+ "accesskit",
+ "bytemuck",
+ "log",
+ "parley",
+ "png",
+ "pollster",
+ "rustaco-core",
+ "rustaco-input",
+ "rustaco-view",
+ "swash",
+ "taffy",
+ "unicode-segmentation",
+ "unicode-width",
+ "wgpu",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2894,7 +2915,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3303,7 +3324,7 @@ dependencies = [
 [[package]]
 name = "taco-automation"
 version = "0.0.0"
-source = "git+https://github.com/object-pl/taco-editor?rev=5225436fef6450db752f103be67652efa718362a#5225436fef6450db752f103be67652efa718362a"
+source = "git+https://github.com/object-pl/taco-editor?rev=7935f200aa84ca599cb8a0f9dbf6b918b62f5313#7935f200aa84ca599cb8a0f9dbf6b918b62f5313"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -3321,7 +3342,7 @@ dependencies = [
 [[package]]
 name = "taco-exec"
 version = "0.0.0"
-source = "git+https://github.com/object-pl/taco-editor?rev=5225436fef6450db752f103be67652efa718362a#5225436fef6450db752f103be67652efa718362a"
+source = "git+https://github.com/object-pl/taco-editor?rev=7935f200aa84ca599cb8a0f9dbf6b918b62f5313#7935f200aa84ca599cb8a0f9dbf6b918b62f5313"
 dependencies = [
  "portable-pty",
  "quick-xml",
@@ -3396,7 +3417,7 @@ dependencies = [
 [[package]]
 name = "taco-platform"
 version = "0.0.0"
-source = "git+https://github.com/object-pl/taco-editor?rev=5225436fef6450db752f103be67652efa718362a#5225436fef6450db752f103be67652efa718362a"
+source = "git+https://github.com/object-pl/taco-editor?rev=7935f200aa84ca599cb8a0f9dbf6b918b62f5313#7935f200aa84ca599cb8a0f9dbf6b918b62f5313"
 dependencies = [
  "accesskit",
  "log",
@@ -3407,7 +3428,7 @@ dependencies = [
 [[package]]
 name = "taco-platform-windows"
 version = "0.0.0"
-source = "git+https://github.com/object-pl/taco-editor?rev=5225436fef6450db752f103be67652efa718362a#5225436fef6450db752f103be67652efa718362a"
+source = "git+https://github.com/object-pl/taco-editor?rev=7935f200aa84ca599cb8a0f9dbf6b918b62f5313#7935f200aa84ca599cb8a0f9dbf6b918b62f5313"
 dependencies = [
  "arboard",
  "rfd",
@@ -3419,7 +3440,7 @@ dependencies = [
 [[package]]
 name = "taco-platform-winit"
 version = "0.0.0"
-source = "git+https://github.com/object-pl/taco-editor?rev=5225436fef6450db752f103be67652efa718362a#5225436fef6450db752f103be67652efa718362a"
+source = "git+https://github.com/object-pl/taco-editor?rev=7935f200aa84ca599cb8a0f9dbf6b918b62f5313#7935f200aa84ca599cb8a0f9dbf6b918b62f5313"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -3435,15 +3456,9 @@ dependencies = [
 [[package]]
 name = "taco-render"
 version = "0.0.0"
-source = "git+https://github.com/object-pl/taco-editor?rev=5225436fef6450db752f103be67652efa718362a#5225436fef6450db752f103be67652efa718362a"
+source = "git+https://github.com/object-pl/taco-editor?rev=7935f200aa84ca599cb8a0f9dbf6b918b62f5313#7935f200aa84ca599cb8a0f9dbf6b918b62f5313"
 dependencies = [
- "bytemuck",
- "log",
- "parley",
- "png",
- "pollster",
- "swash",
- "wgpu",
+ "object-kit-apps",
 ]
 
 [[package]]
@@ -3458,16 +3473,9 @@ dependencies = [
 [[package]]
 name = "taco-ui"
 version = "0.0.0"
-source = "git+https://github.com/object-pl/taco-editor?rev=5225436fef6450db752f103be67652efa718362a#5225436fef6450db752f103be67652efa718362a"
+source = "git+https://github.com/object-pl/taco-editor?rev=7935f200aa84ca599cb8a0f9dbf6b918b62f5313#7935f200aa84ca599cb8a0f9dbf6b918b62f5313"
 dependencies = [
- "accesskit",
- "rustaco-core",
- "rustaco-input",
- "rustaco-view",
- "taco-render",
- "taffy",
- "unicode-segmentation",
- "unicode-width",
+ "object-kit-apps",
 ]
 
 [[package]]
@@ -3501,7 +3509,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3520,7 +3528,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix 1.1.6",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4224,7 +4232,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

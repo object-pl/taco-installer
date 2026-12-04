@@ -17,7 +17,7 @@ use taco_installer_engine::Options;
 use taco_installer_engine::job::{self, UPDATED_ENV};
 use taco_platform::UiShell;
 use taco_ui::widgets::{InputState, Scroll, TabsState, default_keymap};
-use taco_ui::{Cx, Theme, Ui};
+use taco_ui::{Cx, Theme, ThemeExt, Ui};
 
 pub use model::{App, Model, Screen};
 pub use view::view;
