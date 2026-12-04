@@ -76,6 +76,37 @@ step!(packages_about, |w, a| {
     w.padding = a[0].parse::<usize>().expect("a number of megabytes") * 1_000_000;
 });
 
+step!(section, |w, a| {
+    let tree = w.tree();
+    assert!(
+        has(&tree, "Region", &a[0]),
+        "no card {:?}. The screen:
+{}",
+        &a[0],
+        tree.dump()
+    );
+});
+
+// The theme of machine.toml is the theme of the window: its page colour is what the frame is cleared to.
+step!(uses_theme, |w, a| {
+    let want = taco_ui::Theme::by_id(&a[0]).unwrap_or_else(|| panic!("no theme {:?}", &a[0]));
+    let (_, clear) = taco_platform::App::scene(&w.win().shell);
+    assert_eq!(clear, want.canvas, "the page is not the page of {}", want.name);
+    // The page of Light and Dark is the same, so the cards tell them apart.
+    let painted = w
+        .win()
+        .shell
+        .ui
+        .scene()
+        .primitives()
+        .any(|p| matches!(p, Primitive::Quad { color, .. } if color == &want.paper));
+    assert!(painted, "no card is painted in the paper of {}", want.name);
+});
+
+step!(window_closed, |w, _a| {
+    assert!(w.hw.exited, "the window did not ask to close");
+});
+
 step!(feed_with_editor, |w, a| {
     w.channel = a[0].to_string();
     w.spec = None;
@@ -102,6 +133,19 @@ step!(feed_notes, |w, a| {
         let p = s.packages.iter_mut().find(|p| p.id == id).expect("the package is in the feed");
         p.notes = Some(url);
     });
+});
+
+step!(editor_theme, |w, a| {
+    std::fs::create_dir_all(w.config_dir()).unwrap();
+    std::fs::write(
+        w.config_dir().join("machine.toml"),
+        format!(
+            "theme = \"{}\"
+",
+            &a[0]
+        ),
+    )
+    .unwrap();
 });
 
 step!(feed_other_key, |w, _a| {
@@ -315,15 +359,27 @@ step!(keep_downloads_saved, |w, _a| {
     assert!(w.saved_settings().keep_downloads);
 });
 
-// Corners and shadows cannot be drawn: the scene has only quads, outlines and glyphs, and `Theme` has no radius
-// or shadow to set. What can differ is the fonts, so every glyph run must come from IBM Plex or Phosphor Thin.
+// A shadow cannot be drawn: the scene has quads, outlines, rounded shapes, glyphs and bitmaps, and `Theme` has no
+// shadow to set. What can differ is the corners, the bitmaps and the fonts. Only the four outer corners of the
+// window may be round (the radius follows the window, `WindowChrome`), the only bitmap is the mark of the
+// installer in the corner of the top bar, and every glyph run must come from IBM Plex, Phosphor Thin or, for the
+// window buttons, the icon font of Windows.
 step!(design_system, |w, _a| {
+    let scale = w.hw.scale;
     let scene = w.win().shell.ui.scene();
     let mut families = std::collections::BTreeSet::new();
+    let mut images = 0;
+    let mut round = Vec::new();
     for p in scene.primitives() {
         match p {
             Primitive::Quad { .. } | Primitive::Border { .. } => {}
-            Primitive::Image { .. } => panic!("the screen draws a bitmap; the design system draws shapes and glyphs"),
+            Primitive::RoundedQuad { radii, .. }
+            | Primitive::RoundedBorder { radii, .. }
+            | Primitive::CornerMask { radii, .. } => round.push(*radii),
+            Primitive::Image { rect, .. } => {
+                images += 1;
+                assert!(rect.w <= 32.0 * scale && rect.h <= 32.0 * scale, "a bitmap larger than the mark: {rect:?}");
+            }
             Primitive::Glyphs { font, .. } => {
                 let file = swash::FontRef::from_index(font.data.as_ref(), font.index as usize).expect("a font file");
                 let name = file
@@ -335,12 +391,40 @@ step!(design_system, |w, _a| {
             }
         }
     }
-    let allowed = ["IBM Plex Sans", "IBM Plex Mono", "Phosphor-Thin", "Phosphor"];
+    assert!(images <= 1, "the screen draws {images} bitmaps; only the mark in the top bar is one");
+    // The corner radius of the window is 8 px; the content's corners are 2 px less. Anything else, or a corner that
+    // is not at the top of the window (the top bar's), is a rounded card.
+    for radii in &round {
+        let corners = radii.iter().filter(|r| **r > 0.0).count();
+        assert!(corners <= 2, "a shape with {corners} round corners: {radii:?}");
+        assert!(
+            radii.iter().all(|r| *r == 0.0 || (*r - 6.0 * scale).abs() < 0.01 || (*r - 6.0).abs() < 0.01),
+            "a corner radius that is not the window's: {radii:?}"
+        );
+        assert!(radii[2] == 0.0 && radii[3] == 0.0, "a round corner at the bottom: {radii:?}");
+    }
+    let allowed =
+        ["IBM Plex Sans", "IBM Plex Mono", "Phosphor-Thin", "Phosphor", "Segoe Fluent Icons", "Segoe MDL2 Assets"];
     for f in &families {
         assert!(allowed.iter().any(|a| f.starts_with(a)), "the screen uses the font {f:?}; families: {families:?}");
     }
     assert!(families.iter().any(|f| f.starts_with("IBM Plex Sans")), "no IBM Plex Sans: {families:?}");
+    assert!(families.iter().any(|f| f.starts_with("IBM Plex Mono")), "no IBM Plex Mono for the headers: {families:?}");
     assert!(families.iter().any(|f| f.starts_with("Phosphor")), "no Phosphor icons: {families:?}");
+});
+
+// The editor's measures (docs/look.md): a top bar of 40 px, cards on a grid of 4 px, and the window buttons of Windows.
+step!(measures, |w, _a| {
+    let ui = &w.win().shell.ui;
+    let rect = |id: taco_ui::Id| ui.cx.rect_of(id).unwrap_or_else(|| panic!("no element {id:?}"));
+    let bar = rect(taco_ui::Id::new("top-bar"));
+    assert_eq!(bar.h, 40.0, "the top bar is 40 px high: {bar:?}");
+    assert_eq!((bar.x, bar.y), (4.0, 4.0), "the window has 4 px of padding: {bar:?}");
+    let close = rect(taco_ui::Id::new("window").with("close"));
+    assert_eq!((close.w, close.h), (46.0, 38.0), "the window buttons are 46 x 38 px: {close:?}");
+    let tabs = rect(taco_ui::Id::new("screens").with("strip"));
+    assert_eq!(tabs.y, bar.y + bar.h + 4.0, "4 px between the top bar and the tabs: {tabs:?}");
+    assert_eq!(tabs.h, 32.0, "the strip is 32 px high: {tabs:?}");
 });
 
 // ---- Packages: the Android devices and Taco's agent fields ----
@@ -443,6 +527,7 @@ pub fn collection() -> Collection<WindowWorld> {
         (format!(r#"^the feed also offers the Taco agent at version {Q}$"#), feed_offers_taco_agent),
         (format!(r#"^a fake adb sees the device {Q} in the state {Q} named {Q}$"#), fake_adb_with_device),
         (format!(r#"^the device {Q} has the app {Q} signed by {Q}$"#), device_has_app),
+        (format!(r#"^the editor uses the theme {Q}$"#), editor_theme),
         (r#"^the editor workload is installed$"#.into(), workload_installed),
         (format!(r#"^the editor of version {Q} is running$"#), editor_running),
         (r#"^the editor is closed$"#.into(), editor_closed),
@@ -484,6 +569,10 @@ pub fn collection() -> Collection<WindowWorld> {
         (format!(r#"^the saved settings have the (channel|proxy) {Q}$"#), settings_have),
         (r#"^the saved settings keep the downloads$"#.into(), keep_downloads_saved),
         (r#"^the screen follows the design system$"#.into(), design_system),
+        (r#"^the window follows the measures of the editor$"#.into(), measures),
+        (format!(r#"^the section {Q} is shown$"#), section),
+        (format!(r#"^the window uses the colours of the theme {Q}$"#), uses_theme),
+        (r#"^the window has closed$"#.into(), window_closed),
     ];
     for (pattern, run) in thens {
         c = c.then(None, re(&pattern), run);

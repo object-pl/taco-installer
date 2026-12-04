@@ -9,7 +9,7 @@ Feature: The Installed and Available screens
   Scenario: A machine with nothing installed
     Given the window is open
     When I wait until I see "Feed of stable"
-    Then the heading "Installed" is shown
+    Then the section "Installed" is shown
     And I see "Nothing is installed in this folder yet"
     And the button "Show available products" is shown
     When I select the tab "Available"
@@ -84,3 +84,15 @@ Feature: The Installed and Available screens
     When I wait until I see "The feed could not be read"
     Then the button "Retry reading the feed" is shown
     And I see "Taco on this computer"
+
+  Scenario: With several updates "Update all" is the action of the screen
+    Given the editor workload is installed
+    And the window is open
+    And the feed is replaced by one at version "2.0.0"
+    When I press "Refresh the feed"
+    And I wait until I see "Update available: 2.0.0"
+    Then the button "Update all" is shown
+    When I press "Update all"
+    And I wait until I see "Finished"
+    Then the package "taco-editor" is installed at version "2.0.0"
+    And the package "taco-node" is installed at version "2.0.0"

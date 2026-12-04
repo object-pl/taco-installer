@@ -33,7 +33,7 @@ pub struct Window {
 
 /// The installer window as an app for a platform host, reading the feed at once.
 pub fn new_shell(options: Options) -> Window {
-    let mut cx = Cx::new(Theme::dark());
+    let mut cx = Cx::new(editor_theme());
     assets::register_fonts(&mut cx);
     let (tx, rx) = worker::spawn();
     let mut model = Model::new(options, tx, rx);
@@ -41,8 +41,8 @@ pub fn new_shell(options: Options) -> Window {
     model.refresh();
     let app = App {
         model: cx.new_entity(model),
-        tabs: cx.new_entity(TabsState { active: Screen::Installed.id().into() }),
-        modify_tabs: cx.new_entity(TabsState { active: "workloads".into() }),
+        tabs: cx.new_entity(TabsState::new(Screen::Installed.id())),
+        modify_tabs: cx.new_entity(TabsState::new("workloads")),
         proxy: cx.new_entity(InputState::new(&saved_proxy)),
         root: cx.new_entity(InputState::new("")),
         taco_provider: cx.new_entity(InputState::new("openai")),
@@ -77,22 +77,35 @@ pub fn run(options: Options) -> Result<(), String> {
         title: TITLE.to_owned(),
         size: (1100.0, 780.0),
         icon: window_icon(),
+        // The title bar and the window buttons are drawn by the window itself on Windows, as in the editor.
+        client_decorations: cfg!(windows),
         ..taco_platform_winit::Options::default()
     };
     taco_platform_windows::run(window.shell, host).map_err(|e| e.to_string())
 }
 
-/// The installer mark (the taco with a gear), the 32 px frame of `assets/taco-installer.ico` (the file that is also the icon of the programs), for the
-/// title bar and the taskbar button.
+/// The installer mark (the taco with a gear), the 32 px frame of `assets/taco-installer.ico` (the file that is also the
+/// icon of the programs), for the taskbar button and Alt+Tab.
 fn window_icon() -> Option<taco_platform_winit::WindowIcon> {
-    const ICO: &[u8] = include_bytes!("../../../assets/taco-installer.ico");
-    const SIDE: u32 = 32;
-    let le16 = |at: usize| u16::from_le_bytes([ICO[at], ICO[at + 1]]) as usize;
-    let le32 = |at: usize| u32::from_le_bytes([ICO[at], ICO[at + 1], ICO[at + 2], ICO[at + 3]]) as usize;
-    let dir = (0..le16(4)).map(|i| 6 + 16 * i).find(|d| ICO[*d] as u32 == SIDE)?;
-    let png = ICO.get(le32(dir + 12)..)?.get(..le32(dir + 8))?;
-    let image = taco_render::Image::from_png(png).ok()?;
+    let image = assets::ico_frame(32)?;
     Some(taco_platform_winit::WindowIcon { rgba: image.rgba().to_vec(), width: image.width(), height: image.height() })
+}
+
+/// The theme of the editor: `theme` in `group.toml` and `machine.toml` of the settings folder, the machine's winning,
+/// as the editor reads them. Dark when neither names a theme (or names one Taco does not have).
+fn editor_theme() -> Theme {
+    let config = taco_installer_engine::Layout::detect(None).map(|l| l.config_dir);
+    let read = |name: &str| config.as_ref().ok().and_then(|d| std::fs::read_to_string(d.join(name)).ok());
+    theme_from_texts(&read("group.toml").unwrap_or_default(), &read("machine.toml").unwrap_or_default())
+}
+
+/// The theme the two settings files name: the machine's `theme` wins over the group's.
+fn theme_from_texts(group: &str, machine: &str) -> Theme {
+    let id = |text: &str| {
+        let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+        doc.get("theme")?.as_str().map(str::to_owned)
+    };
+    id(machine).or_else(|| id(group)).and_then(|id| Theme::by_id(&id)).unwrap_or_else(Theme::dark)
 }
 
 /// Opens an address in the user's browser. Only `https://` addresses made of plain URL characters are opened.
@@ -133,5 +146,27 @@ mod tests {
         assert_eq!((icon.width, icon.height), (32, 32));
         assert_eq!(icon.rgba.len(), 32 * 32 * 4);
         assert!(icon.rgba.chunks(4).any(|p| p[3] == 255), "the mark has opaque pixels");
+    }
+
+    #[test]
+    fn the_machine_names_the_theme_before_the_group_and_dark_is_the_default() {
+        assert_eq!(theme_from_texts("", "").id, "dark");
+        assert_eq!(theme_from_texts("theme = \"dune\"\n", "").id, "dune");
+        assert_eq!(theme_from_texts("theme = \"dune\"\n", "theme = \"light\"\nother = 1\n").id, "light");
+        // The older name of Contrast Night still works, as in the editor.
+        assert_eq!(theme_from_texts("", "theme = \"high-contrast\"\n").id, "contrast-night");
+    }
+
+    #[test]
+    fn a_theme_that_does_not_exist_or_a_file_that_is_not_toml_gives_dark() {
+        assert_eq!(theme_from_texts("", "theme = \"neon\"\n").id, "dark");
+        assert_eq!(theme_from_texts("", "theme = [").id, "dark");
+        assert_eq!(theme_from_texts("", "theme = 3\n").id, "dark");
+    }
+
+    #[test]
+    fn the_mark_frame_for_the_top_bar_exists() {
+        let mark = assets::ico_frame(48).expect("a frame of 48 px");
+        assert_eq!((mark.width(), mark.height()), (48, 48));
     }
 }

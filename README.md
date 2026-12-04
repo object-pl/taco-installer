@@ -33,12 +33,16 @@ The release public key is compiled in (`RELEASE_PUBLIC_KEY_HEX` in `crates/engin
 
 ## The window
 
-`taco-installer` with no command, the Start menu entry "Taco Installer" and the bootstrapper open it. It takes the options of the table below. It is built from the UI crates of Taco (`taco-ui`, `taco-render`, `taco-platform-winit`, pinned by commit in `crates/window/Cargo.toml`), so it has square corners, no shadows, IBM Plex and Phosphor Thin icons (all compiled in, see `crates/window/assets/fonts`), and an AccessKit tree for NVDA and Orca.
+`taco-installer` with no command, the Start menu entry "Taco Installer" and the bootstrapper open it. It takes the options of the table below. It is built from the UI crates of Taco (`taco-ui`, `taco-render`, `taco-platform-winit`, pinned by commit in `crates/window/Cargo.toml`) and looks like the editor (`docs/look.md` of `taco-editor`): square corners, no shadows, a grid of 4 px, 1 px lines, IBM Plex and Phosphor Thin icons (all compiled in, see `crates/window/assets/fonts`), and an AccessKit tree for NVDA and Orca.
+
+On Windows the window has no system title bar. Its top bar, 40 px high, is the title bar: the installer mark (the taco with the gear badge) in the corner, "Taco Installer", the feed it reads as muted text, the status line, a Refresh button and the window buttons of Windows (minimize, maximize, close; 46 by 38 px). The outer corners follow the rounded corners that Windows 11 gives the window. Linux keeps the frame of the system. Below the bar a strip of tabs names the screens and the screen is a column of cards, each with a 32 px header.
+
+The theme is the one of the editor: `theme` in `machine.toml` (or `group.toml`) in the settings folder, one of `light`, `dark`, `ember`, `tidewater`, `contrast-night`, `dune`, `parchment` and `contrast-day`; Dark without one. It is read when the window opens.
 
 | Screen | What it shows |
 |---|---|
-| Installed | One card per installed package: version, whether the feed has a newer one, size on the disk, and the buttons Update, Modify, Repair, Uninstall and Release notes. Uninstall asks first. A notice appears while the editor runs. |
-| Available | A card per package of the feed that is not installed and has a build for this platform: version, download size, licence, dependencies, and Install. |
+| Installed | A list in one card, a row of 32 px per installed package: version, size on the disk, whether the feed has a newer version, and the buttons Update, Modify, Repair, Uninstall and Release notes. With several updates the header has Update all. Uninstall asks first. A notice appears while the editor runs. Below the list a card shows the Android devices that adb sees. |
+| Available | A row per package of the feed that is not installed and has a build for this platform: version, download size, licence, dependencies, and Install. |
 | Modify | Tabs Workloads and Individual components with a switch each. Below them: the download size, the size on the disk (an estimate of three times the download unless the feed gives `unpacked`), the packages that would be added, installed as dependencies or removed, and the install location. The location can be typed while nothing is installed. |
 | Progress | One row per package with its own bar (waiting, downloading, unpacking, done), Cancel while a job runs, and the result. A job that finds the editor running ends with Retry. |
 | Settings | Channel (Stable or Preview), proxy, keeping downloaded archives, and Remove everything with the option to remove settings and keys. |

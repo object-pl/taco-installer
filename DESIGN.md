@@ -99,7 +99,7 @@ for platform-tools is not permissive. The installer uses `TACO_ADB`, `ANDROID_HO
 the usual SDK folders, and says where to get platform-tools when it finds none. `taco-installer android install
 [--device <serial>]` lists the devices, installs the APK of the feed (`adb install -r`, so an update keeps the data)
 and tells the person to open the pairing screen of the editor; `android list` shows the devices and the version of
-the app on each. The window has a card for each connected device on the Installed screen, with Install or Update.
+the app on each. The window has a card "Android devices" on the Installed screen, with a row for each connected device and Install or Update.
 An old debug build is signed with another key, so Android refuses the update. The installer detects that, explains
 that uninstalling deletes the app's data on the device (it has to be paired again), and asks; only after a yes (or
 `--allow-uninstall`) it runs `adb uninstall pl.taco.editor` and installs again. No other package is touched.
@@ -217,16 +217,36 @@ the running one (a running program is never overwritten) and the work goes on in
 line runs it with the same arguments and returns its exit code; the window starts the new window and closes. A
 program that an update started carries `TACO_INSTALLER_UPDATED` in its environment and does not update again.
 
-- The window is built from `taco-ui` (pinned by commit of `object-pl/taco-editor`), so it follows the Object
-  design system (square corners, no shadows, IBM Plex, Phosphor Thin icons) and has the same accessibility as
-  the editor (AccessKit, keyboard, NVDA, Orca). The fonts are compiled in. Each screen is a tab, so the tab
-  strip is the navigation.
+- The window is built from `taco-ui` (pinned by commit of `object-pl/taco-editor`) and looks like the editor
+  today (`docs/look.md` there): a grid of 4 px, 1 px lines in the `line` colour, square corners, no shadows, IBM Plex
+  and Phosphor Thin, 12 px text, controls and rows of 24 px, headers of 32 px with mono 11 px capitals. It has the same
+  accessibility as the editor (AccessKit, keyboard, NVDA, Orca). The fonts are compiled in. Updated on 2026-12-04.
+  - **Frame.** On Windows the window has no system title bar. The top bar (40 px, a card) is the title bar: the mark of
+    the installer (the taco with the gear badge, the 48 px frame of `assets/taco-installer.ico` drawn at 24 px), the
+    name, the feed as muted mono text, the status line (a polite live region), Refresh as an icon button and the
+    window buttons of Windows (46 by 38 px, glyphs of Segoe Fluent Icons, close red under the pointer). Pressing
+    the free space of the bar moves the window and a double press maximizes it. The outermost corners of the top
+    bar follow the rounded corners of Windows 11 (`WindowChrome::outer_radius`). Elsewhere the window keeps the frame
+    of the system. The title in the task bar is "Taco Installer", with no graphics adapter in it (the adapter is logged).
+  - **Navigation** is a strip of tabs in a card of its own under the top bar, as the tabs of the editor look: the
+    open tab has the ink and the colour of the sheet, the others the muted ink, no line and no frame. Left, Right,
+    Home and End move between the tabs. A rail of icons was not chosen: the screens are five and rarely used, so
+    their names stay in view.
+  - **Cards** (`panel_with` and `PanelHeader` of `taco-ui`): a 1 px frame, a 32 px header with a 12 px icon, the title in
+    mono capitals, a counter and the actions. The lists are rows of 32 px (the buttons in them are 24 px) in a card
+    that scrolls, with the names of the columns above. Only the action the screen is for is drawn in the accent colour:
+    Update (when it is the only update), Update all, Apply changes, Install, Show available. Other buttons have a 1 px
+    frame in the ink or none. A state is told by an icon and a word, never by a colour alone; the owner reads red and
+    green alike, and the only red is the close button.
+  - **Theme.** The window uses the theme of the editor: `theme` in `machine.toml` (then `group.toml`) of the settings
+    folder, one of the eight themes of the editor, Dark without one. It is read when the window opens.
 - Screens:
-  - **Installed**: one card per installed package (Taco on this computer, the node, the other packages), with the
-    version, "Update" when the feed has a newer one, "Modify", "Repair", "Uninstall" (after a question) and "Release
-    notes". Below the cards the section "Android devices" has a card for each device that adb sees, with the version of
-    the app on it and Install or Update, or the message about a missing adb.
-  - **Available**: the packages of the feed that are not installed, each with "Install".
+  - **Installed**: the card "Installed" with a row per installed package (Taco on this computer, the node, the other
+    packages): version, size on the disk, the state ("Up to date" or "Update available: x"), "Update" when the feed has a
+    newer one, "Modify", "Repair", "Uninstall" (after a question) and "Release notes"; with more than one update the
+    header of the card has "Update all". Below it the card "Android devices" has a row for each device that adb sees, with
+    the version of the app on it and Install or Update, or the message about a missing adb.
+  - **Available**: the packages of the feed that are not installed, a row each with "Install".
   - **Modify**: the "Workloads" and "Individual components" tabs, the download and disk size, the packages
     that come in as dependencies, and the install location (editable until the first install). The disk size
     is the feed's optional `unpacked` field, or three times the download as an estimate.
