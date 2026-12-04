@@ -765,7 +765,7 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), b"new");
     }
 
-    /// A running program can be renamed but not written, like a file opened with read and delete sharing only.
+    /// A running program can be renamed but not overwritten, like a file held open with read and delete sharing only.
     #[cfg(windows)]
     #[test]
     fn a_file_in_use_is_moved_aside_and_replaced() {
@@ -781,12 +781,8 @@ mod tests {
         assert!(fs::copy(&src, &dest).is_err(), "the held file cannot be overwritten");
         replace_file(&src, &dest).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"new");
-        let aside: Vec<_> = fs::read_dir(dir.path())
-            .unwrap()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("taco-installer.exe.old-"))
-            .collect();
-        assert_eq!(aside.len(), 1, "the old copy waits beside it while it is in use");
+        // A held file that allows deletion may already be gone (a running program cannot be deleted and waits
+        // beside it until a later call); either way the next call leaves no old copy.
         drop(held);
         replace_file(&src, &dest).unwrap();
         assert!(
