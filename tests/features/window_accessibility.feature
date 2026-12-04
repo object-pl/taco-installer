@@ -42,4 +42,15 @@ Feature: Accessibility and the design system
     And I focus the button "Refresh the feed"
     And I press the key "enter"
     And I wait until I see "Feed of stable"
-    Then the heading "Installed" is shown
+    Then the section "Installed" is shown
+
+  Scenario: The window draws its own title bar, with the measures of the editor
+    Then the window follows the measures of the editor
+    And the button "Minimize" is shown
+    And the button "Maximize" is shown
+    And the button "Close" is shown
+    And the button "Refresh the feed" is shown
+
+  Scenario: The close button closes the window
+    When I press "Close"
+    Then the window has closed

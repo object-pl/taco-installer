@@ -68,7 +68,27 @@ impl World for WindowWorld {
         let _ = std::fs::remove_dir_all(config.join("node"));
         let _ = std::fs::remove_dir_all(config.join("agents"));
         let _ = std::fs::remove_file(config.join("machine.toml"));
-        let hw = HeadlessWindow { size: (1100, 780), ..HeadlessWindow::default() };
+        // A window as Windows 11 gives it: no system frame (the window draws its own title bar) and corners of 8 px.
+        // TACO_SCREENSHOT_SCALE makes a screenshot at 150 % or 200 %, TACO_SCREENSHOT_THEME one in another theme.
+        let scale = std::env::var("TACO_SCREENSHOT_SCALE").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.0);
+        let hw = HeadlessWindow {
+            size: ((1100.0 * scale) as u32, (780.0 * scale) as u32),
+            scale,
+            client_decorations: true,
+            corner_radius: 8.0,
+            ..HeadlessWindow::default()
+        };
+        if let Some(theme) = std::env::var_os("TACO_SCREENSHOT_THEME") {
+            let _ = std::fs::create_dir_all(&config);
+            let _ = std::fs::write(
+                config.join("machine.toml"),
+                format!(
+                    "theme = \"{}\"
+",
+                    theme.to_string_lossy()
+                ),
+            );
+        }
         Ok(WindowWorld {
             tmp,
             server: FeedServer::start(),
