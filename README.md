@@ -112,7 +112,7 @@ A command shim starts a GUI program without waiting for it (it reads the PE subs
 
 Activation: an install or update of `taco-node` starts it (a systemd user unit on Linux, a detached start of the autostart program on Windows), a removal stops it. `--no-activate` leaves that out.
 
-The Linux unit runs `taco-node run --group-dir <settings folder>/node`, because `taco-node` does nothing without a command, and has `ConditionPathExists=<settings folder>/node/group.state`: it starts once the editor or `taco-node init` has made the group of this device. Until then the unit is enabled and inactive. On Windows the autostart program is `taco-tray.exe`, which finds its group by itself.
+The Linux unit runs `taco-node run --group-dir <settings folder>/node`, because `taco-node` does nothing without a command, and has `ConditionPathExists=<settings folder>/node/group.state`: it starts once the editor or `taco-node init` has made the group of this device. Until then the unit is enabled and inactive. On Windows the autostart program is `taco-tray.exe`, which finds its group by itself. The editor does not host a node on a desktop: it looks for this program (the `taco-tray.exe` of the installed `taco-node` package, found through `state.json`, or the start-at-login entry), starts it when it is not running and talks to it over a local link, so a device has one node and one group (`<settings folder>/node`).
 
 ### The installer package
 
