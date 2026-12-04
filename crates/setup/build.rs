@@ -1,4 +1,4 @@
-//! Embeds the Taco icon (`assets/taco.ico`) in the programs of this crate on Windows.
+//! Embeds the installer icon (`assets/taco-installer.ico`) in the programs of this crate on Windows.
 
 #[path = "../../assets/icon_res.rs"]
 mod icon_res;

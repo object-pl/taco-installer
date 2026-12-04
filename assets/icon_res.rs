@@ -1,4 +1,4 @@
-//! Build-script helper: puts `assets/taco.ico` into the programs as their icon, with no resource compiler.
+//! Build-script helper: puts `assets/taco-installer.ico` into the programs as their icon, with no resource compiler.
 //!
 //! `winresource` and `embed-resource` both need `rc.exe` or `llvm-rc`, which a cross build from Linux
 //! (`cargo xwin`) does not have. A `.res` file is a plain list of resources, so this writes one (an `RT_ICON`
@@ -64,7 +64,7 @@ pub fn res_from_ico(ico: &[u8]) -> Vec<u8> {
 
 /// Links the icon into the binaries of the crate being built. Call from `main` of `build.rs`.
 pub fn embed_icon() {
-    let ico = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../assets/taco.ico");
+    let ico = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../assets/taco-installer.ico");
     println!("cargo:rerun-if-changed={}", ico.display());
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
