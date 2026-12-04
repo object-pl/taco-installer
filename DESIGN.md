@@ -185,7 +185,7 @@ belong to the release of their version.
   (`SHGetKnownFolderPath(FOLDERID_Desktop)`, so a Desktop that OneDrive moved is found), or the profile folder when
   the Desktop cannot be resolved; the Taco shortcut has no arguments. Repair and update write the shortcut again,
   which also corrects shortcuts made by older installers. The `.desktop` entries on Linux are unchanged.
-- The programs carry the Taco icon (`assets/taco.ico`, 16 to 256 px). `assets/icon_res.rs`, called from each
+- The programs carry the installer icon (`assets/taco-installer.ico`, 16 to 256 px). `assets/icon_res.rs`, called from each
   `build.rs`, writes the `.res` file and passes it to the linker on MSVC targets, so a cross build with
   `cargo xwin` needs no resource compiler. The window sets the 32 px frame as its title-bar icon.
 - An update of `taco-editor` waits until the editor is closed; an update of `taco-node` stops the node,

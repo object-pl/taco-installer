@@ -82,10 +82,10 @@ pub fn run(options: Options) -> Result<(), String> {
     taco_platform_windows::run(window.shell, host).map_err(|e| e.to_string())
 }
 
-/// The Taco mark, the 32 px frame of `assets/taco.ico` (the file that is also the icon of the programs), for the
+/// The installer mark (the taco with a gear), the 32 px frame of `assets/taco-installer.ico` (the file that is also the icon of the programs), for the
 /// title bar and the taskbar button.
 fn window_icon() -> Option<taco_platform_winit::WindowIcon> {
-    const ICO: &[u8] = include_bytes!("../../../assets/taco.ico");
+    const ICO: &[u8] = include_bytes!("../../../assets/taco-installer.ico");
     const SIDE: u32 = 32;
     let le16 = |at: usize| u16::from_le_bytes([ICO[at], ICO[at + 1]]) as usize;
     let le32 = |at: usize| u32::from_le_bytes([ICO[at], ICO[at + 1], ICO[at + 2], ICO[at + 3]]) as usize;
