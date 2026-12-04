@@ -3303,7 +3303,7 @@ dependencies = [
 [[package]]
 name = "taco-automation"
 version = "0.0.0"
-source = "git+https://github.com/object-pl/taco-editor?rev=febbaf2558347ab55d5fe3b7716c15f21d2f2673#febbaf2558347ab55d5fe3b7716c15f21d2f2673"
+source = "git+https://github.com/object-pl/taco-editor?rev=5225436fef6450db752f103be67652efa718362a#5225436fef6450db752f103be67652efa718362a"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -3321,7 +3321,7 @@ dependencies = [
 [[package]]
 name = "taco-exec"
 version = "0.0.0"
-source = "git+https://github.com/object-pl/taco-editor?rev=febbaf2558347ab55d5fe3b7716c15f21d2f2673#febbaf2558347ab55d5fe3b7716c15f21d2f2673"
+source = "git+https://github.com/object-pl/taco-editor?rev=5225436fef6450db752f103be67652efa718362a#5225436fef6450db752f103be67652efa718362a"
 dependencies = [
  "portable-pty",
  "quick-xml",
@@ -3396,7 +3396,7 @@ dependencies = [
 [[package]]
 name = "taco-platform"
 version = "0.0.0"
-source = "git+https://github.com/object-pl/taco-editor?rev=febbaf2558347ab55d5fe3b7716c15f21d2f2673#febbaf2558347ab55d5fe3b7716c15f21d2f2673"
+source = "git+https://github.com/object-pl/taco-editor?rev=5225436fef6450db752f103be67652efa718362a#5225436fef6450db752f103be67652efa718362a"
 dependencies = [
  "accesskit",
  "log",
@@ -3407,7 +3407,7 @@ dependencies = [
 [[package]]
 name = "taco-platform-windows"
 version = "0.0.0"
-source = "git+https://github.com/object-pl/taco-editor?rev=febbaf2558347ab55d5fe3b7716c15f21d2f2673#febbaf2558347ab55d5fe3b7716c15f21d2f2673"
+source = "git+https://github.com/object-pl/taco-editor?rev=5225436fef6450db752f103be67652efa718362a#5225436fef6450db752f103be67652efa718362a"
 dependencies = [
  "arboard",
  "rfd",
@@ -3419,7 +3419,7 @@ dependencies = [
 [[package]]
 name = "taco-platform-winit"
 version = "0.0.0"
-source = "git+https://github.com/object-pl/taco-editor?rev=febbaf2558347ab55d5fe3b7716c15f21d2f2673#febbaf2558347ab55d5fe3b7716c15f21d2f2673"
+source = "git+https://github.com/object-pl/taco-editor?rev=5225436fef6450db752f103be67652efa718362a#5225436fef6450db752f103be67652efa718362a"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -3435,7 +3435,7 @@ dependencies = [
 [[package]]
 name = "taco-render"
 version = "0.0.0"
-source = "git+https://github.com/object-pl/taco-editor?rev=febbaf2558347ab55d5fe3b7716c15f21d2f2673#febbaf2558347ab55d5fe3b7716c15f21d2f2673"
+source = "git+https://github.com/object-pl/taco-editor?rev=5225436fef6450db752f103be67652efa718362a#5225436fef6450db752f103be67652efa718362a"
 dependencies = [
  "bytemuck",
  "log",
@@ -3458,7 +3458,7 @@ dependencies = [
 [[package]]
 name = "taco-ui"
 version = "0.0.0"
-source = "git+https://github.com/object-pl/taco-editor?rev=febbaf2558347ab55d5fe3b7716c15f21d2f2673#febbaf2558347ab55d5fe3b7716c15f21d2f2673"
+source = "git+https://github.com/object-pl/taco-editor?rev=5225436fef6450db752f103be67652efa718362a#5225436fef6450db752f103be67652efa718362a"
 dependencies = [
  "accesskit",
  "rustaco-core",
