@@ -54,13 +54,22 @@ jobs:
           sparse-checkout: Cargo.toml
           sparse-checkout-cone-mode: false
       - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "${{ steps.meta.outputs.channel }}" = stable ]; then
             version="${GITHUB_REF_NAME#v}"
           else
-            # The preview of version 0.1.0 is 0.1.0-preview.<date>.<run>: older than 0.1.0 and newer than the preview
-            # of the night before (semver compares the numbers one by one).
+            # A preview is numbered after the newer of the Cargo version and the latest stable release one patch up:
+            # with 0.1.0 released, previews are 0.1.1-preview.<date>.<run>, newer than 0.1.0 (a 0.1.0-preview would
+            # sort below an installed 0.1.0 and never be offered) and newer than the preview of the night before.
             base="$(sed -n 's/^version = "\([0-9.]*\)".*/\1/p' Cargo.toml | head -1)"
+            latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null || true)
+            latest="${latest#v}"
+            if [[ "$latest" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              next="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+              base=$(printf '%s\n%s\n' "$base" "$next" | sort -V | tail -1)
+            fi
             version="$base-preview.$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
