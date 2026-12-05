@@ -33,34 +33,35 @@ else base="https://github.com/object-pl/taco-installer/releases/download/$releas
 if [ "$linux" = 1 ]; then
     echo "== Linux: $base/taco-setup"
     dir="$HOME/work/e2e-published"
-    root="$dir/root"
-    export TACO_CONFIG_DIR="$dir/config"
-    rm -rf "$dir"; mkdir -p "$dir" "$TACO_CONFIG_DIR"
+    # A home of its own: the launchers, the autostart file, the install folder and the settings of the user stay as they are.
+    home="$dir/home"; root="$home/.local/share/taco"
+
+    rm -rf "$dir"; mkdir -p "$home"
     curl -fsSL --retry 3 -o "$dir/taco-setup" "$base/taco-setup" || { echo "FAIL: download"; exit 1; }
     chmod +x "$dir/taco-setup"
     echo "downloaded $(stat -c %s "$dir/taco-setup") bytes, sha256 $(sha256sum "$dir/taco-setup" | cut -d' ' -f1)"
     # No --channel: the program follows the channel it was built for. --no-start: the window needs a display.
-    "$dir/taco-setup" --root "$root" --no-start || { echo "FAIL: taco-setup"; exit 1; }
+    env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u TACO_CONFIG_DIR HOME="$home" "$dir/taco-setup" --no-start || { echo "FAIL: taco-setup"; exit 1; }
     installer="$(ls -d "$root"/installer/*/ | head -1)taco-installer"
     check "the installer package is installed" test -x "$installer"
     "$installer" --version
-    "$installer" --root "$root" --quiet install --workload editor || { echo "FAIL: install"; exit 1; }
-    "$installer" --root "$root" list
-    for _ in $(seq 1 20); do [ -x "$HOME/.local/bin/taco" ] && break; sleep 0.5; done
-    check "the editor launcher exists" test -x "$HOME/.local/bin/taco"
+    env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u TACO_CONFIG_DIR HOME="$home" "$installer" --quiet install --workload editor || { echo "FAIL: install"; exit 1; }
+    env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u TACO_CONFIG_DIR HOME="$home" "$installer" list
+    for _ in $(seq 1 20); do [ -x "$home/.local/bin/taco" ] && break; sleep 0.5; done
+    check "the editor launcher exists" test -x "$home/.local/bin/taco"
     echo "== Linux: start the editor once"
     if [ -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] && [ -S "/run/user/$(id -u)/wayland-0" ]; then
         export WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR="/run/user/$(id -u)"
     fi
     if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
-        TACO_EXIT_AFTER=40 timeout 90 "$HOME/.local/bin/taco" 2>&1 | tail -2
+        HOME="$home" TACO_EXIT_AFTER=40 timeout 90 "$home/.local/bin/taco" 2>&1 | tail -2
         [ "${PIPESTATUS[0]}" = 0 ] && echo "ok: the editor ran 40 frames and ended" || { echo "FAIL: the editor"; fail=1; }
     else
         echo "skipped: no display"
     fi
     echo "== Linux: uninstall"
-    "$installer" --root "$root" uninstall --all
-    check "the launchers are gone" bash -c '! ls "$HOME/.local/bin" | grep -q "^taco"'
+    env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u TACO_CONFIG_DIR HOME="$home" "$installer" uninstall --all
+    check "the launchers are gone" bash -c "! ls \"$home/.local/bin\" | grep -q ^taco"
     check "no program of the install runs" bash -c "! pgrep -f '$root/[p]ackages/' >/dev/null"
     check "the install folder holds no package" bash -c "! ls '$root/packages' 2>/dev/null | grep -q ."
     rm -rf "$dir"
