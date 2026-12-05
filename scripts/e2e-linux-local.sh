@@ -31,6 +31,14 @@ unset XDG_DATA_HOME XDG_CONFIG_HOME TACO_CONFIG_DIR
 data="$HOME/.local/share" config="$HOME/.config" root="$HOME/.local/share/taco"
 
 echo "== archives, feed and server"
+# Debug builds are hundreds of megabytes; the archives hold stripped copies.
+stripped() { # source-dir dest-dir program...
+    local src="$1" dest="$2"; shift 2
+    mkdir -p "$dest"
+    for b in "$@"; do cp "$src/$b" "$dest/$b" && strip --strip-debug "$dest/$b" 2>/dev/null; done
+}
+stripped "$editor_bin" "$base/editor-bin" taco taco-tray taco-node
+stripped "$installer_bin" "$base/installer-bin" taco-setup taco-installer taco-installer-window
 feed="$editor_bin/taco-feed"
 [ -x "$feed" ] || { echo "FAIL: $feed is missing (cargo build -p taco-feed)"; exit 1; }
 "$feed" keygen --private "$base/key" --public "$base/key.pub" >/dev/null || { echo "FAIL: keygen"; exit 1; }
@@ -39,12 +47,12 @@ pub_hex="$(base64 -d "$base/key.pub" | od -An -tx1 | tr -d ' \n')"
 # One folder of archives per version of the editor and node, one for the installer.
 package() { # version
     for p in taco-editor taco-node; do
-        "$editor_repo/scripts/package-release.sh" "$p" $target "$1" "$editor_bin" "$base/dist-$1" >/dev/null || exit 1
+        "$editor_repo/scripts/package-release.sh" "$p" $target "$1" "$base/editor-bin" "$base/dist-$1" >/dev/null || exit 1
     done
     cp "$base/dist-$1"/*.tar.zst "$base/serve/"
 }
 for v in 1.0.0 2.0.0 2.1.0-preview.1; do package "$v" || { echo "FAIL: package $v"; exit 1; }; done
-"$repo/scripts/package-release.sh" $target 0.1.0 "$installer_bin" "$base/dist-installer" >/dev/null || { echo "FAIL: package installer"; exit 1; }
+"$repo/scripts/package-release.sh" $target 0.1.0 "$base/installer-bin" "$base/dist-installer" >/dev/null || { echo "FAIL: package installer"; exit 1; }
 cp "$base/dist-installer"/taco-installer-0.1.0-$target.tar.zst "$base/serve/"
 "$repo/scripts/write-manifest.sh" local/test v0.1.0 0.1.0 "$base/dist-installer" "$base/installer.json" >/dev/null
 
@@ -63,7 +71,7 @@ trap 'kill $server 2>/dev/null; pkill -f "$root/packages/" 2>/dev/null' EXIT
 sleep 1
 
 opts=(--feed-url "http://127.0.0.1:$port/{channel}.json" --feed-key "$pub_hex" --quiet)
-setup() { "$installer_bin/taco-setup" "${opts[@]}" "$@"; }
+setup() { "$base/installer-bin/taco-setup" "${opts[@]}" "$@"; }
 installer() { "$root"/installer/0.1.0/taco-installer "${opts[@]}" "$@"; }
 launcher="$data/applications/pl.taco.editor.desktop"
 autostart="$config/autostart/taco-tray.desktop"
