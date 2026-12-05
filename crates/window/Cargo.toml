@@ -11,11 +11,11 @@ publish.workspace = true
 [dependencies]
 taco-installer-engine = { path = "../engine" }
 # The UI crates of Taco (MIT), pinned to a commit of develop of object-pl/taco-editor.
-taco-ui = { git = "https://github.com/object-pl/taco-editor", rev = "7935f200aa84ca599cb8a0f9dbf6b918b62f5313" }
-taco-render = { git = "https://github.com/object-pl/taco-editor", rev = "7935f200aa84ca599cb8a0f9dbf6b918b62f5313" }
-taco-platform = { git = "https://github.com/object-pl/taco-editor", rev = "7935f200aa84ca599cb8a0f9dbf6b918b62f5313" }
-taco-platform-winit = { git = "https://github.com/object-pl/taco-editor", rev = "7935f200aa84ca599cb8a0f9dbf6b918b62f5313" }
-taco-platform-windows = { git = "https://github.com/object-pl/taco-editor", rev = "7935f200aa84ca599cb8a0f9dbf6b918b62f5313" }
+taco-ui = { git = "https://github.com/object-pl/taco-editor", rev = "079f973da5fe95afed879438b7e8a01c0880779e" }
+taco-render = { git = "https://github.com/object-pl/taco-editor", rev = "079f973da5fe95afed879438b7e8a01c0880779e" }
+taco-platform = { git = "https://github.com/object-pl/taco-editor", rev = "079f973da5fe95afed879438b7e8a01c0880779e" }
+taco-platform-winit = { git = "https://github.com/object-pl/taco-editor", rev = "079f973da5fe95afed879438b7e8a01c0880779e" }
+taco-platform-windows = { git = "https://github.com/object-pl/taco-editor", rev = "079f973da5fe95afed879438b7e8a01c0880779e" }
 log = "0.4"
 # Reads the theme from machine.toml, as the engine edits it. MIT OR Apache-2.0.
 toml_edit = "0.25"
@@ -33,7 +33,7 @@ harness = false
 [dev-dependencies]
 taco-installer-engine = { path = "../engine", features = ["testkit"] }
 # The automation host of Taco: the accessibility tree as a snapshot, input through the event path, PNG screenshots.
-taco-automation = { git = "https://github.com/object-pl/taco-editor", rev = "7935f200aa84ca599cb8a0f9dbf6b918b62f5313" }
+taco-automation = { git = "https://github.com/object-pl/taco-editor", rev = "079f973da5fe95afed879438b7e8a01c0880779e" }
 # Reads the family name of a font file, to check that the screens use IBM Plex and Phosphor.
 swash = "0.2"
 cucumber = { version = "0.23", default-features = false }

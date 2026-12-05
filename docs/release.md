@@ -30,7 +30,7 @@ Per release, for each target `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-
 | File | Contents |
 |---|---|
 | `TacoSetup.exe` / `taco-setup` | The bootstrapper (`taco-setup`). The Windows file is a GUI program: no console window opens. |
-| `taco-installer-<version>-<target>.zip` / `.tar.zst` | The installer package: `taco-installer` and `taco-installer-window` (`.exe` on Windows) at the top level, with `LICENSE` and `licenses/`. |
+| `taco-installer-<version>-<target>.zip` / `.tar.zst` | The installer package: `taco-installer` and `taco-installer-window` (`.exe` on Windows) at the top level, with `LICENSE` and `licenses/`; the Linux archive also holds `share/icons/hicolor` (the icon of the launcher). |
 | `installer-<channel>.json` | The manifest: the `installer` block of the feed (below). |
 | `installer-<channel>.json.sha256` | `sha256sum` line of the manifest. |
 

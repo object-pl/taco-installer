@@ -94,8 +94,9 @@ pub struct Entry {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
-    /// A path that has to exist for an autostart program to start (a systemd `ConditionPathExists`); the node
-    /// needs the group of this device. `{config}` in it, and in `args`, is the settings folder of Taco.
+    /// A path that has to exist for an autostart program to start. Feeds of installers before 2026-12-05 used it for
+    /// the `ConditionPathExists` of a systemd unit; nothing reads it now (the tray finds its group by itself).
+    /// `{config}` in it, and in `args`, is the settings folder of Taco.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when_exists: Option<String>,
     /// Windows launcher only: put the program itself in `bin` (a hard link, or a copy across volumes) instead of a
@@ -103,6 +104,14 @@ pub struct Entry {
     /// editor starts as `rust-analyzer`) are found only as `.exe`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub direct: bool,
+    /// Linux shortcut only: the window class (X11) or application id (Wayland) that the program's window has, as
+    /// `StartupWMClass`, so that the shell groups the window under the launcher and its icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wm_class: Option<String>,
+    /// Linux shortcut only: the MIME types the program opens (`MimeType`); the command then takes the files or
+    /// folders as arguments (`%F`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mime: Vec<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -116,7 +125,7 @@ pub enum EntryKind {
     Shortcut,
     /// A command on the PATH: a launcher in `~/.local/bin` (Linux). Windows: phase I2.
     Launcher,
-    /// Start of the program at login: the HKCU `Run` key (Windows), a systemd user unit (Linux).
+    /// Start of the program at login: the HKCU `Run` key (Windows), an XDG autostart file (Linux).
     Autostart,
     /// An agent kind of the node: the `[agents.kinds.<name>]` entry of `machine.toml`, run by the node with the
     /// agent's own program. `exe` is that program, `args` follow it. See `agents`.

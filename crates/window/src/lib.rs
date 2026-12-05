@@ -79,6 +79,8 @@ pub fn run(options: Options) -> Result<(), String> {
         icon: window_icon(),
         // The title bar and the window buttons are drawn by the window itself on Windows, as in the editor.
         client_decorations: cfg!(windows),
+        // Linux shells match the window to `taco-installer.desktop` (the launcher the installer makes) by this id.
+        app_id: Some("taco-installer".to_owned()),
         ..taco_platform_winit::Options::default()
     };
     taco_platform_windows::run(window.shell, host).map_err(|e| e.to_string())
