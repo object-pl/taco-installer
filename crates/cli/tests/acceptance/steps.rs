@@ -1066,6 +1066,7 @@ pub fn collection() -> Collection<InstallerWorld> {
         (format!(r#"^the feed offers the installer at version {Q}$"#), feed_with_installer),
         (r#"^the window program records how it is started$"#.into(), marker_set),
         (r#"^the editor shortcut is deleted$"#.into(), delete_editor_shortcut),
+        (r#"^the Run value of the node is remembered$"#.into(), run_value_remembered),
         (r#"^a clean machine$"#.into(), clean_machine),
         (
             format!(r#"^an older installer left agent-kilo at version {Q} and node-runtime at version {Q} installed$"#),
@@ -1116,7 +1117,6 @@ pub fn collection() -> Collection<InstallerWorld> {
         (r#"^the uninstall entry (exists|does not exist)$"#.into(), uninstall_entry),
         (format!(r#"^the editor entries point to version {Q}$"#), entries_point_to),
         (format!(r#"^the node entries point to version {Q}$"#), node_entry_points_to),
-        (r#"^the Run value of the node is remembered$"#.into(), run_value_remembered),
         (r#"^the Run value of the node is unchanged$"#.into(), run_value_unchanged),
         (r#"^the stable folder is gone$"#.into(), stable_folder_gone),
         (format!(r#"^the launcher {Q} prints {Q}$"#), launcher_prints),
