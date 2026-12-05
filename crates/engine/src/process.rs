@@ -119,12 +119,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("sub").join("taco");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        // A shell, which stays the program of the process while it waits for `sleep` (`; true` keeps it from
-        // replacing itself with `sleep`). `sleep` itself may be a multi-call binary that does not run under another name.
+        // A shell that waits in its builtin `read` on a pipe the test holds open, so it is one process for as
+        // long as the test wants. Waiting for `sleep` instead made the shell fork, and for a moment the forked
+        // child was a second process with the shell's file as its program (two found, one expected).
         let shell = ["/bin/sh", "/usr/bin/sh"].into_iter().find(|p| Path::new(p).exists()).unwrap();
         std::fs::copy(shell, &exe).unwrap();
         assert!(running_in(dir.path()).is_empty());
-        let mut child = Command::new(&exe).args(["-c", "sleep 30; true"]).stdout(Stdio::null()).spawn().unwrap();
+        // `spawn` returns after the exec, so the shell is already the program of the process.
+        let mut child = Command::new(&exe).args(["-c", "read line"]).stdin(Stdio::piped()).spawn().unwrap();
         let found = running_in(dir.path());
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].pid, child.id());
