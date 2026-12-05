@@ -67,7 +67,7 @@ publish() { # channel version published
 publish stable 1.0.0 2026-12-05T10:00:00Z || { echo "FAIL: feed"; exit 1; }
 "$installer_bin/examples/serve_dir" "$base/serve" "$port" &
 server=$!
-trap 'kill $server 2>/dev/null; pkill -f "$root/packages/" 2>/dev/null' EXIT
+trap 'kill $server 2>/dev/null; pkill -f "$root/[p]ackages/" 2>/dev/null' EXIT
 sleep 1
 
 opts=(--feed-url "http://127.0.0.1:$port/{channel}.json" --feed-key "$pub_hex" --quiet)
@@ -83,6 +83,8 @@ check "the installer icon is in the icon theme" test -f "$data/icons/hicolor/256
 check "taco-installer is on the launcher path" test -L "$HOME/.local/bin/taco-installer"
 
 echo "== install the editor workload"
+# A device in a group, so that the headless tray of this build has something to run; the keys must survive the uninstall.
+"$editor_bin/taco-node" init --group-dir "$config/taco/node" --name e2e >/dev/null || { echo "FAIL: taco-node init"; exit 1; }
 installer install --workload editor || { echo "FAIL: install"; exit 1; }
 check "the editor launcher exists" test -f "$launcher"
 check "the launcher names the icon" grep -qx 'Icon=taco' "$launcher"
@@ -99,7 +101,7 @@ check "the mime cache lists the editor for folders" grep -q 'inode/directory=.*p
 check "the tray autostart file exists" test -f "$autostart"
 check "the autostart file names the tray of version 1.0.0" grep -q 'taco-node/1.0.0/taco-tray' "$autostart"
 check "taco is a link to version 1.0.0" bash -c "readlink '$HOME/.local/bin/taco' | grep -q 'taco-editor/1.0.0/taco'"
-check "the tray was started from version 1.0.0" bash -c "for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f '$root/packages/taco-node/1.0.0/taco-tray' && exit 0; sleep 0.5; done; exit 1"
+check "the tray was started from version 1.0.0" bash -c "for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f '$root/[p]ackages/taco-node/1.0.0/taco-tray' && exit 0; sleep 0.5; done; exit 1"
 
 echo "== update"
 publish stable 2.0.0 2026-12-05T11:00:00Z || { echo "FAIL: feed 2.0.0"; exit 1; }
@@ -107,8 +109,8 @@ installer update --all || { echo "FAIL: update"; exit 1; }
 check "taco is a link to version 2.0.0" bash -c "readlink '$HOME/.local/bin/taco' | grep -q 'taco-editor/2.0.0/taco'"
 check "the launcher points at version 2.0.0" grep -q 'taco-editor/2.0.0/taco' "$launcher"
 check "the autostart file points at version 2.0.0" grep -q 'taco-node/2.0.0/taco-tray' "$autostart"
-check "the tray runs from version 2.0.0" bash -c "for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f '$root/packages/taco-node/2.0.0/taco-tray' && exit 0; sleep 0.5; done; exit 1"
-check "no tray of version 1.0.0 is left" bash -c "! pgrep -f '$root/packages/taco-node/1.0.0/taco-tray'"
+check "the tray runs from version 2.0.0" bash -c "for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f '$root/[p]ackages/taco-node/2.0.0/taco-tray' && exit 0; sleep 0.5; done; exit 1"
+check "no tray of version 1.0.0 is left" bash -c "! pgrep -f '$root/[p]ackages/taco-node/1.0.0/taco-tray'"
 
 echo "== preview channel"
 publish preview 2.1.0-preview.1 2026-12-05T12:00:00Z || { echo "FAIL: feed preview"; exit 1; }
@@ -117,8 +119,6 @@ check "taco is a link to the preview version" bash -c "readlink '$HOME/.local/bi
 check "the launcher points at the preview version" grep -q 'taco-editor/2.1.0-preview.1/taco' "$launcher"
 
 echo "== uninstall keeps the user's data"
-mkdir -p "$config/taco/node"
-echo key > "$config/taco/node/device.key"; echo state > "$config/taco/node/group.state"
 installer uninstall --all || { echo "FAIL: uninstall"; exit 1; }
 check "the editor launcher is gone" test ! -e "$launcher"
 check "the installer launcher is gone" test ! -e "$data/applications/taco-installer.desktop"
@@ -126,7 +126,7 @@ check "the autostart file is gone" test ! -e "$autostart"
 check "no taco link is left in bin" bash -c "! ls '$HOME/.local/bin' 2>/dev/null | grep -q '^taco'"
 check "no icon is left" bash -c "! find '$data/icons' -name 'taco*.png' | grep -q ."
 check "the install folder is gone" test ! -e "$root/packages"
-check "no program of the install runs" bash -c "! pgrep -f '$root/'"
+check "no program of the install runs" bash -c "! pgrep -f '$root/[p]ackages/'"
 check "the device key stays" test -f "$config/taco/node/device.key"
 check "the group state stays" test -f "$config/taco/node/group.state"
 
