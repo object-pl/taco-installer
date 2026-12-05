@@ -38,6 +38,7 @@ pub const DEFAULT_CHANNEL: &str = match option_env!("TACO_DEFAULT_CHANNEL") {
 
 pub use agents::{TacoChoice, TacoSetup};
 pub use config::InstallConfig;
+pub use entries::NodeService;
 pub use error::{Error, Result};
 pub use feed::{Feed, Package, Workload, host_triple};
 pub use installer::{

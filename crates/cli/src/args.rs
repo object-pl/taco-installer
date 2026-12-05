@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
-use taco_installer_engine::{Options, settings};
+use taco_installer_engine::{NodeService, Options, settings};
 
 #[derive(Parser)]
 #[command(
@@ -45,6 +45,10 @@ pub struct Global {
     /// Do not start or stop programs and do not run systemctl
     #[arg(long, global = true)]
     pub no_activate: bool,
+    /// Linux: what starts the node again at login or boot. `auto` takes the systemd service on a machine without a
+    /// graphical session and the desktop autostart on any other
+    #[arg(long, global = true, value_name = "MODE", value_parser = ["auto", "systemd", "autostart", "none"])]
+    pub node_service: Option<String>,
     /// Print only errors
     #[arg(long, short, global = true)]
     pub quiet: bool,
@@ -162,6 +166,7 @@ pub fn options_without_saved(g: &Global) -> Options {
         cancel: None,
         taco_agent: None,
         adb: None,
+        node_service: g.node_service.as_deref().and_then(NodeService::parse).unwrap_or_default(),
     }
 }
 
@@ -186,6 +191,7 @@ impl Global {
         pair("--feed-url", self.feed_url.clone().map(Into::into));
         pair("--feed-key", self.feed_key.clone().map(Into::into));
         pair("--proxy", self.proxy.clone().map(Into::into));
+        pair("--node-service", self.node_service.clone().map(Into::into));
         if self.keep_downloads {
             out.push("--keep-downloads".into());
         }

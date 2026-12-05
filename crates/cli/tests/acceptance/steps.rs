@@ -655,6 +655,29 @@ step!(desktop_file_gone, |w, _a| {
     assert!(!path.exists(), "{} is still there", path.display());
 });
 
+step!(node_service_is, |w, a| {
+    w.node_service = a[0].to_string();
+});
+
+fn node_unit_path(w: &InstallerWorld) -> std::path::PathBuf {
+    w.home().join(".config").join("systemd").join("user").join("taco-node.service")
+}
+
+step!(node_unit_exists, |w, a| {
+    let path = node_unit_path(w);
+    assert_eq!(path.is_file(), &a[0] == "exists", "{}", path.display());
+});
+
+step!(node_unit_says, |w, a| {
+    let text = read(&node_unit_path(w));
+    assert!(text.contains(&a[0]), "the unit says:\n{text}");
+});
+
+step!(tray_autostart_file_exists, |w, a| {
+    let path = w.autostart_dir().join("taco-tray.desktop");
+    assert_eq!(path.is_file(), &a[0] == "exists", "{}", path.display());
+});
+
 step!(autostart_file_gone, |w, _a| {
     let path = w.autostart_dir().join("taco-tray.desktop");
     assert!(!path.exists(), "{} is still there", path.display());
@@ -1083,6 +1106,7 @@ pub fn collection() -> Collection<InstallerWorld> {
         (format!(r#"^the device {Q} has the app {Q} signed by {Q}$"#), device_has_app),
         (r#"^adb is not installed$"#.into(), no_adb),
         (format!(r#"^the environment variable {Q} is set to {Q}$"#), env_is_set),
+        (format!(r#"^the node service is {Q}$"#), node_service_is),
     ];
     for (pattern, run) in actions {
         c = c.given(None, re(&pattern), run).when(None, re(&pattern), run);
@@ -1125,6 +1149,9 @@ pub fn collection() -> Collection<InstallerWorld> {
         (format!(r#"^the autostart file says {Q}$"#), autostart_file_says),
         (r#"^the desktop file is gone$"#.into(), desktop_file_gone),
         (r#"^the autostart file is gone$"#.into(), autostart_file_gone),
+        (r#"^the node unit (exists|does not exist)$"#.into(), node_unit_exists),
+        (format!(r#"^the node unit says {Q}$"#), node_unit_says),
+        (r#"^the tray autostart file (exists|does not exist)$"#.into(), tray_autostart_file_exists),
         (format!(r#"^the icon {Q} is (installed|not installed)$"#), icon_installed),
         (r#"^the settings file (still exists|is gone)$"#.into(), settings_file),
         (r#"^the install folder holds no packages and no state$"#.into(), root_is_gone),

@@ -393,6 +393,7 @@ mod tests {
             shortcut_dir: dir.join("applications"),
             bin_dir: dir.join("bin"),
             autostart_dir: dir.join("units"),
+            unit_dir: dir.join("systemd"),
             icon_dir: Default::default(),
         }
     }
