@@ -123,17 +123,26 @@ impl PackageSpec {
         p
     }
 
-    /// The editor: `taco` or `taco.exe`. On Linux the program is a script that prints its version.
+    /// The editor: `taco` or `taco.exe`. On Linux the program is a script that prints its version, and the package
+    /// carries an icon for the icon theme, as the release archive does.
     pub fn editor(version: &str) -> PackageSpec {
         let mut p = PackageSpec::new("taco-editor", version);
         p.files.push(program(if cfg!(windows) { "taco.exe" } else { "taco" }, "taco", version));
+        if !cfg!(windows) {
+            p.files.push(("share/icons/hicolor/48x48/apps/taco.png", b"fake png".to_vec(), false));
+        }
         p
     }
 
-    /// The node: `taco-tray.exe` on Windows, `taco-node` on Linux.
+    /// The node: `taco-tray.exe` on Windows; `taco-tray` and `taco-node` on Linux.
     pub fn node(version: &str) -> PackageSpec {
         let mut p = PackageSpec::new("taco-node", version);
-        p.files.push(program(if cfg!(windows) { "taco-tray.exe" } else { "taco-node" }, "taco-node", version));
+        if cfg!(windows) {
+            p.files.push(program("taco-tray.exe", "taco-node", version));
+        } else {
+            p.files.push(program("taco-tray", "taco-tray", version));
+            p.files.push(program("taco-node", "taco-node", version));
+        }
         p
     }
 

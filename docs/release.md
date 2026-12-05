@@ -6,7 +6,7 @@ The installer publishes on GitHub Releases of `object-pl/taco-installer`. The wo
 | Channel | Trigger | Built from | Assets live in | Version |
 |---|---|---|---|---|
 | stable | a tag `v*` | the tagged commit | the release of the tag | the tag without `v`, e.g. `0.1.0` |
-| preview | every night at 00:23 UTC, and `workflow_dispatch` | `develop` (a dispatch: the branch it is started from) | the rolling pre-release `preview`, whose tag moves to the built commit | `<Cargo version>-preview.<YYYYMMDD>.<run number>` |
+| preview | every night at 00:23 UTC, and `workflow_dispatch` | `develop` (a dispatch: the branch it is started from) | the rolling pre-release `preview`, whose tag moves to the built commit | `<next>-preview.<YYYYMMDD>.<run number>`, where `<next>` is the newer of the Cargo version and the latest stable release one patch up (with 0.1.0 released: `0.1.1-preview...`), so a preview sorts above the stable it follows |
 
 GitHub runs a schedule and a dispatch only from the workflow file on the default branch (`main`), so the nightly
 build starts once `develop` has been merged into `main`. The scheduled run checks out `develop`.
@@ -30,7 +30,7 @@ Per release, for each target `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-
 | File | Contents |
 |---|---|
 | `TacoSetup.exe` / `taco-setup` | The bootstrapper (`taco-setup`). The Windows file is a GUI program: no console window opens. |
-| `taco-installer-<version>-<target>.zip` / `.tar.zst` | The installer package: `taco-installer` and `taco-installer-window` (`.exe` on Windows) at the top level, with `LICENSE` and `licenses/`. |
+| `taco-installer-<version>-<target>.zip` / `.tar.zst` | The installer package: `taco-installer` and `taco-installer-window` (`.exe` on Windows) at the top level, with `LICENSE` and `licenses/`; the Linux archive also holds `share/icons/hicolor` (the icon of the launcher). |
 | `installer-<channel>.json` | The manifest: the `installer` block of the feed (below). |
 | `installer-<channel>.json.sha256` | `sha256sum` line of the manifest. |
 

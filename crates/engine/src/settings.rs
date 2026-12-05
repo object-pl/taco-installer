@@ -92,7 +92,8 @@ mod tests {
             config_dir: dir.path().join("config"),
             shortcut_dir: dir.path().join("apps"),
             bin_dir: dir.path().join("bin"),
-            unit_dir: dir.path().join("units"),
+            autostart_dir: dir.path().join("units"),
+            icon_dir: Default::default(),
         };
         assert_eq!(Settings::load(&layout), Settings::default());
         let s = Settings { channel: Some("preview".into()), proxy: None, keep_downloads: true };

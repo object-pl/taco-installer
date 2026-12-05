@@ -23,7 +23,8 @@ impl Env {
             config_dir: p.join("config"),
             shortcut_dir: p.join("applications"),
             bin_dir: p.join("bin"),
-            unit_dir: p.join("units"),
+            autostart_dir: p.join("units"),
+            icon_dir: p.join("icons"),
         };
         Env { _dir: dir, server: FeedServer::start(), key: TestKey::new(1), layout }
     }
@@ -92,8 +93,9 @@ fn the_linux_entries_point_at_the_installed_version() {
     i.install(&feed, &["editor".into()], &[]).unwrap();
     let link = env.layout.bin_dir.join("taco");
     assert_eq!(fs::read_link(&link).unwrap(), env.package_dir("taco-editor", "1.0.0").join("taco"));
-    assert!(env.layout.shortcut_dir.join("taco.desktop").is_file());
-    assert!(env.layout.unit_dir.join("taco-node.service").is_file());
+    assert!(env.layout.shortcut_dir.join("pl.taco.editor.desktop").is_file());
+    assert!(env.layout.autostart_dir.join("taco-tray.desktop").is_file());
+    assert!(env.layout.icon_dir.join("hicolor/48x48/apps/taco.png").is_file());
     let out = std::process::Command::new(&link).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "taco 1.0.0");
 }
@@ -286,7 +288,7 @@ fn repair_makes_deleted_system_entries_again() {
     let mut i = env.installer();
     let feed = i.fetch_feed().unwrap();
     i.install(&feed, &["editor".into()], &[]).unwrap();
-    let shortcut = env.layout.shortcut_dir.join(if cfg!(windows) { "Taco.lnk" } else { "taco.desktop" });
+    let shortcut = env.layout.shortcut_dir.join(if cfg!(windows) { "Taco.lnk" } else { "pl.taco.editor.desktop" });
     assert!(shortcut.is_file());
     fs::remove_file(&shortcut).unwrap();
     i.repair().unwrap();
@@ -309,8 +311,9 @@ fn uninstall_keeps_the_settings_unless_asked() {
         #[cfg(not(windows))]
         {
             assert!(fs::symlink_metadata(env.layout.bin_dir.join("taco")).is_err());
-            assert!(!env.layout.shortcut_dir.join("taco.desktop").exists());
-            assert!(!env.layout.unit_dir.join("taco-node.service").exists());
+            assert!(!env.layout.shortcut_dir.join("pl.taco.editor.desktop").exists());
+            assert!(!env.layout.autostart_dir.join("taco-tray.desktop").exists());
+            assert!(!env.layout.icon_dir.join("hicolor/48x48/apps/taco.png").exists());
         }
         assert_eq!(env.layout.config_dir.join("machine.toml").exists(), !remove_settings);
         assert!(installed_version(&env.installer(), "taco-editor").is_none());

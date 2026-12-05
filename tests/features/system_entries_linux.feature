@@ -1,7 +1,7 @@
 @linux
 Feature: System entries on Linux
-  A launcher in ~/.local/bin, a .desktop file for the editor and a systemd user unit for the node, all
-  per user. They point into the folder of the installed version and move with an update or a rollback.
+  A launcher in ~/.local/bin, a .desktop file with its icons for the editor and an autostart file for the node,
+  all per user. They point into the folder of the installed version and move with an update or a rollback.
 
   Background:
     Given a signed stable feed with the editor workload at version "1.0.0"
@@ -12,16 +12,20 @@ Feature: System entries on Linux
     And the launcher "taco-node" prints "taco-node 1.0.0"
     And the desktop file says "Name=Taco"
     And the desktop file says "Terminal=false"
-    And the unit file says "WantedBy=default.target"
-    And the unit file says "Restart=on-failure"
+    And the autostart file says "Name=Taco node"
     And the editor entries point to version "1.0.0"
     And the node entries point to version "1.0.0"
 
-  Scenario: The node service runs on the group of this device and waits until there is one
-    Then the unit file says "run --group-dir"
-    And the unit file says "/node"
-    And the unit file says "ConditionPathExists="
-    And the unit file says "/node/group.state"
+  Scenario: The editor launcher is found by the window of the editor
+    Then the desktop file says "StartupWMClass=pl.taco.editor"
+    And the desktop file says "Icon=taco"
+    And the desktop file says "MimeType=inode/directory;"
+    And the desktop file says " %F"
+    And the icon "hicolor/48x48/apps/taco.png" is installed
+
+  Scenario: The tray starts at login like the tray's own menu entry does
+    Then the autostart file says "taco-tray"
+    And the autostart file says "Terminal=false"
 
   Scenario: An update repoints them and a rollback points them back
     Given the feed is replaced by one at version "2.0.0"
@@ -31,7 +35,10 @@ Feature: System entries on Linux
     When I run "rollback taco-editor"
     Then the launcher "taco" prints "taco 1.0.0"
 
-  Scenario: Uninstall removes them
+  Scenario: Uninstall removes them and leaves the settings
     When I run "uninstall --all"
     Then the launcher "taco" is gone
     And the launcher "taco-node" is gone
+    And the desktop file is gone
+    And the autostart file is gone
+    And the icon "hicolor/48x48/apps/taco.png" is not installed

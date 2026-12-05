@@ -6,6 +6,11 @@
 //! inside the .ico.
 //!
 //!     cargo run -p make-icon -- <rustaco.png> assets/taco-installer.ico --gear
+//!
+//! With `--hicolor <name>` the output is a folder, and the frames are written as the PNG files of the Linux icon
+//! theme, `<folder>/<size>x<size>/apps/<name>.png`:
+//!
+//!     cargo run -p make-icon -- <rustaco.png> assets/hicolor --hicolor taco-installer --gear
 
 use std::f32::consts::PI;
 use std::process::ExitCode;
@@ -181,15 +186,33 @@ fn ico(frames: &[(u32, Vec<u8>)]) -> Vec<u8> {
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
     let gear = args.iter().any(|a| a == "--gear");
+    // `--hicolor <name>`: write `<out-dir>/<size>x<size>/apps/<name>.png` for the icon theme of Linux instead of an .ico.
+    let hicolor = args.iter().position(|a| a == "--hicolor").map(|i| {
+        let name = args.get(i + 1).cloned().unwrap_or_default();
+        args.drain(i..(i + 2).min(args.len()));
+        name
+    });
     let paths: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let [src, dst] = paths[..] else {
-        return Err("usage: make-icon <rustaco.png> <out.ico> [--gear]".into());
+        return Err("usage: make-icon <rustaco.png> <out.ico> [--gear] | make-icon <rustaco.png> <out-dir> --hicolor <name> [--gear]".into());
     };
     let image = read_png(src)?;
     let frames = SIZES.iter().map(|&s| frame(&image, s, gear).map(|p| (s, p))).collect::<Result<Vec<_>, _>>()?;
-    std::fs::write(dst, ico(&frames)).map_err(|e| format!("{dst}: {e}"))
+    let Some(name) = hicolor else {
+        return std::fs::write(dst, ico(&frames)).map_err(|e| format!("{dst}: {e}"));
+    };
+    if name.is_empty() {
+        return Err("--hicolor needs the name of the icon".into());
+    }
+    for (side, png) in frames {
+        let dir = std::path::Path::new(dst).join(format!("{side}x{side}")).join("apps");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let file = dir.join(format!("{name}.png"));
+        std::fs::write(&file, png).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {

@@ -17,6 +17,8 @@ Phases I1, I2 and I3 are implemented: the engine, the command line, the window a
 | Windows | [TacoSetup.exe](https://github.com/object-pl/taco-installer/releases/latest/download/TacoSetup.exe) |
 | Linux | [taco-setup](https://github.com/object-pl/taco-installer/releases/latest/download/taco-setup), then `chmod +x taco-setup` |
 
+On Linux the bootstrapper installs per user, without root, into `~/.local/share/taco`, and the result is a desktop application: the launcher "Taco" with its icon in the application menu, "Open with Taco" for folders in file managers, the commands `taco` and `taco-node` in `~/.local/bin`, and the tray, which starts after the install and at every login. `taco-setup update` (or `taco-installer update`), `--channel preview` and `taco-installer uninstall --all` work as on Windows; uninstall removes exactly what the install made and keeps the settings and the keys of the group. What is made where: "System entries" below.
+
 There is no stable release yet, so the two links work from the first `v*` tag on. The nightly preview is at `https://github.com/object-pl/taco-installer/releases/tag/preview` (same file names, built to follow the preview feed). `TacoSetup.exe` is not code-signed yet, so Windows SmartScreen warns once. What the releases contain and how the feed of Taco learns about the installer: [docs/release.md](docs/release.md).
 
 ## Build
@@ -33,12 +35,16 @@ The release public key is compiled in (`RELEASE_PUBLIC_KEY_HEX` in `crates/engin
 
 ## The window
 
-`taco-installer` with no command, the Start menu entry "Taco Installer" and the bootstrapper open it. It takes the options of the table below. It is built from the UI crates of Taco (`taco-ui`, `taco-render`, `taco-platform-winit`, pinned by commit in `crates/window/Cargo.toml`), so it has square corners, no shadows, IBM Plex and Phosphor Thin icons (all compiled in, see `crates/window/assets/fonts`), and an AccessKit tree for NVDA and Orca.
+`taco-installer` with no command, the Start menu entry "Taco Installer" and the bootstrapper open it. It takes the options of the table below. It is built from the UI crates of Taco (`taco-ui`, `taco-render`, `taco-platform-winit`, pinned by commit in `crates/window/Cargo.toml`) and looks like the editor (`docs/look.md` of `taco-editor`): square corners, no shadows, a grid of 4 px, 1 px lines, IBM Plex and Phosphor Thin icons (all compiled in, see `crates/window/assets/fonts`), and an AccessKit tree for NVDA and Orca.
+
+On Windows the window has no system title bar. Its top bar, 40 px high, is the title bar: the installer mark (the taco with the gear badge) in the corner, "Taco Installer", the feed it reads as muted text, the status line, a Refresh button and the window buttons of Windows (minimize, maximize, close; 46 by 38 px). The outer corners follow the rounded corners that Windows 11 gives the window. Linux keeps the frame of the system. Below the bar a strip of tabs names the screens and the screen is a column of cards, each with a 32 px header.
+
+The theme is the one of the editor: `theme` in `machine.toml` (or `group.toml`) in the settings folder, one of `light`, `dark`, `ember`, `tidewater`, `contrast-night`, `dune`, `parchment` and `contrast-day`; Dark without one. It is read when the window opens.
 
 | Screen | What it shows |
 |---|---|
-| Installed | One card per installed package: version, whether the feed has a newer one, size on the disk, and the buttons Update, Modify, Repair, Uninstall and Release notes. Uninstall asks first. A notice appears while the editor runs. |
-| Available | A card per package of the feed that is not installed and has a build for this platform: version, download size, licence, dependencies, and Install. |
+| Installed | A list in one card, a row of 32 px per installed package: version, size on the disk, whether the feed has a newer version, and the buttons Update, Modify, Repair, Uninstall and Release notes. With several updates the header has Update all. Uninstall asks first. A notice appears while the editor runs. Below the list a card shows the Android devices that adb sees. |
+| Available | A row per package of the feed that is not installed and has a build for this platform: version, download size, licence, dependencies, and Install. |
 | Modify | Tabs Workloads and Individual components with a switch each. Below them: the download size, the size on the disk (an estimate of three times the download unless the feed gives `unpacked`), the packages that would be added, installed as dependencies or removed, and the install location. The location can be typed while nothing is installed. |
 | Progress | One row per package with its own bar (waiting, downloading, unpacking, done), Cancel while a job runs, and the result. A job that finds the editor running ends with Retry. |
 | Settings | Channel (Stable or Preview), proxy, keeping downloaded archives, and Remove everything with the option to remove settings and keys. |
@@ -77,7 +83,7 @@ Options that every command, the window and the bootstrapper take:
 | `--feed-key <hex>` | Ed25519 public key that replaces the compiled-in release key. |
 | `--proxy <url>` | HTTP proxy for the feed and the downloads, `http://host:port`. Default: the one saved in the window, then `HTTPS_PROXY` and `HTTP_PROXY`. |
 | `--keep-downloads` | Keep the downloaded archives in `<root>/cache`. Also set by the Settings screen. |
-| `--no-activate` | Do not start or stop the node and do not run `systemctl --user`. |
+| `--no-activate` | Do not start or stop the node. |
 | `--quiet` | Print only notes and errors. |
 
 The window saves the channel, the proxy and keeping downloads in `installer.json` in the settings folder of Taco (`%APPDATA%\Taco`, `~/.config/taco`, or `TACO_CONFIG_DIR`). The command line reads that file for what its options leave open.
@@ -102,17 +108,23 @@ Per user, without administrator rights. The installer makes them from the feed's
 
 | | Windows | Linux |
 |---|---|---|
-| Editor | Start menu shortcut `Taco.lnk`, command shim `<root>\bin\taco.cmd` | `~/.local/bin/taco`, `~/.local/share/applications/taco.desktop` |
-| Node | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `TacoNode` (`taco-tray.exe`) | `~/.local/bin/taco-node`, `~/.config/systemd/user/taco-node.service` |
-| Installer | Start menu shortcut `Taco Installer.lnk`, `taco-installer.cmd` | `~/.local/bin/taco-installer`, `taco-installer.desktop` |
-| Product | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Taco` ("Apps and features") | none |
-| Path | `<root>\bin` added to `Path` in `HKCU\Environment`, announced with `WM_SETTINGCHANGE`; removed with the last shim | none (`~/.local/bin`) |
+| Editor | Start menu shortcut `Taco.lnk`, command shim `<root>\bin\taco.cmd` | `~/.local/share/applications/pl.taco.editor.desktop` with the icons `~/.local/share/icons/hicolor/<size>x<size>/apps/taco.png`, link `~/.local/bin/taco` |
+| Node | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `TacoNode` (`taco-tray.exe`) | `~/.config/autostart/taco-tray.desktop` (`taco-tray`), link `~/.local/bin/taco-node` |
+| Installer | Start menu shortcut `Taco Installer.lnk`, `taco-installer.cmd` | `~/.local/share/applications/taco-installer.desktop` with its icon `taco-installer.png`, link `~/.local/bin/taco-installer` |
+| Product | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Taco` ("Apps and features") | none; the launcher "Taco Installer" opens the window with Uninstall, and `taco-installer uninstall --all` works from a terminal |
+| Path | `<root>\bin` added to `Path` in `HKCU\Environment`, announced with `WM_SETTINGCHANGE`; removed with the last shim | none; a note says when `~/.local/bin` is not on the `PATH` and which line to add to `~/.profile` |
 
-A command shim starts a GUI program without waiting for it (it reads the PE subsystem of the program) and a console program with waiting. A package target in the feed can carry an `entries` list (`kind` is `shortcut`, `launcher` or `autostart`; `name`; `exe` relative to the package folder; optional `title`, `args` and `when_exists`; `{config}` in `args` and `when_exists` is the settings folder of Taco). Without it the installer uses the defaults for `taco-editor`, `taco-node` and `taco-installer`.
+A command shim starts a GUI program without waiting for it (it reads the PE subsystem of the program) and a console program with waiting. A package target in the feed can carry an `entries` list (`kind` is `shortcut`, `launcher` or `autostart`; `name`; `exe` relative to the package folder; optional `title`, `args` and `when_exists`; `{config}` in `args` and `when_exists` is the settings folder of Taco; for a Linux shortcut also `wm_class`, the `StartupWMClass`, and `mime`, the `MimeType` list that makes the command take files or folders as arguments). Without it the installer uses the defaults for `taco-editor`, `taco-node` and `taco-installer`.
 
-Activation: an install or update of `taco-node` starts it (a systemd user unit on Linux, a detached start of the autostart program on Windows), a removal stops it. `--no-activate` leaves that out.
+Activation: an install or update of `taco-node` starts it (a detached start of the autostart program, on Windows and on Linux), a removal stops it. On Linux the installer stops only programs of the same name that run from `<root>/packages` (a SIGTERM, a SIGKILL after five seconds), so a build of the user's own is never touched. `--no-activate` leaves that out.
 
-The Linux unit runs `taco-node run --group-dir <settings folder>/node`, because `taco-node` does nothing without a command, and has `ConditionPathExists=<settings folder>/node/group.state`: it starts once the editor or `taco-node init` has made the group of this device. Until then the unit is enabled and inactive. On Windows the autostart program is `taco-tray.exe`, which finds its group by itself.
+### The Linux launcher
+
+The shortcut entry of the editor makes a desktop entry named after the application id of the editor window, `pl.taco.editor`: the editor window sets that id (the Wayland `app_id`, the X11 class), and shells match a window to its launcher by it. The file has `Name=Taco`, `Exec=<root>/packages/taco-editor/<version>/taco %F`, `Icon=taco`, `Categories=Development;IDE;`, `StartupWMClass=pl.taco.editor` and `MimeType=inode/directory;`, so that file managers offer "Open with Taco" for folders (the editor opens the folders it is given). The installer does not set Taco as the default handler of folders. The icons come from the package: every `share/icons/hicolor/<size>x<size>/apps/*.png` or `scalable/apps/*.svg` of an archive is copied to `$XDG_DATA_HOME/icons/hicolor` and the name of the first one is the `Icon`. A new version rewrites the file with the path of its folder, as the Windows shortcut. `update-desktop-database` runs afterwards, when the tool exists. The launcher of the installer itself is `taco-installer.desktop` with `Icon=taco-installer` and `StartupWMClass=taco-installer`, the id that the installer window sets; its category is `System;Settings;`.
+
+The autostart program of the node is `taco-tray`, as on Windows, which finds its group by itself (`<settings folder>/node`), and its autostart file has the name `taco-tray.desktop` that the tray's own menu entry "Start at login" writes too, so the installer and the menu switch one file. The installer writes it on every install and update, as it writes the `Run` value on Windows. Earlier installers made a systemd user unit `taco-node.service` that started `taco-node run`; an update removes that unit (`systemctl --user disable --now`) and makes the autostart file instead. A machine without a desktop session (a build server) has no login that starts a tray: it runs `taco-node run --group-dir ~/.config/taco/node` from its own service, which the installer does not write.
+
+The editor does not host a node on a desktop: it looks for this program (the `taco-tray(.exe)` of the installed `taco-node` package, found through `state.json`, or the start-at-login entry), starts it when it is not running and talks to it over a local link, so a device has one node and one group (`<settings folder>/node`).
 
 ### The installer package
 

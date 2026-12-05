@@ -6,7 +6,9 @@
 //! user's `Path` (`HKCU\Environment`, announced with `WM_SETTINGCHANGE`),
 //! `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, and
 //! `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Taco`.
-//! Linux: a `.desktop` file, a link in `~/.local/bin`, a systemd user unit.
+//! Linux: a `.desktop` file in `$XDG_DATA_HOME/applications` with the icons of the package in `$XDG_DATA_HOME/icons`,
+//! a link in `~/.local/bin`, an autostart file in `$XDG_CONFIG_HOME/autostart`. The autostart program is started and
+//! stopped by the installer, as on Windows.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -28,6 +30,11 @@ pub struct Context<'a> {
     pub agents: &'a AgentContext,
 }
 
+/// The application id of the editor window on Linux (the Wayland `app_id`, the X11 window class). The editor sets it
+/// in `taco-platform-winit`; the same id is the name of the desktop file and the `StartupWMClass`, and the id of the
+/// Android app.
+pub const EDITOR_APP_ID: &str = "pl.taco.editor";
+
 /// The entries of the packages the installer knows, for feeds that do not declare any.
 pub fn default_entries(id: &str) -> Vec<Entry> {
     let entry = |kind, name: &str, exe: &str, title: Option<&str>| Entry {
@@ -38,33 +45,42 @@ pub fn default_entries(id: &str) -> Vec<Entry> {
         args: vec![],
         when_exists: None,
         direct: false,
+        wm_class: None,
+        mime: vec![],
     };
     match (id, cfg!(windows)) {
         ("taco-editor", true) => vec![
             entry(EntryKind::Shortcut, "Taco", "taco.exe", Some("Taco")),
             entry(EntryKind::Launcher, "taco", "taco.exe", None),
         ],
-        ("taco-editor", false) => vec![
-            entry(EntryKind::Launcher, "taco", "taco", None),
-            entry(EntryKind::Shortcut, "taco", "taco", Some("Taco")),
-        ],
+        ("taco-editor", false) => {
+            // The desktop file is named like the application id that the editor's window sets, because Wayland
+            // shells find the launcher (and its icon) of a window by that id. The editor takes folders as arguments.
+            let mut shortcut = entry(EntryKind::Shortcut, EDITOR_APP_ID, "taco", Some("Taco"));
+            shortcut.wm_class = Some(EDITOR_APP_ID.into());
+            shortcut.mime = vec!["inode/directory".into()];
+            vec![entry(EntryKind::Launcher, "taco", "taco", None), shortcut]
+        }
         ("taco-node", true) => vec![entry(EntryKind::Autostart, "TacoNode", "taco-tray.exe", Some("Taco node"))],
         ("taco-node", false) => {
-            // `taco-node` does nothing without a command. It runs on the group that the editor or `taco-node init`
-            // made in the settings folder, so the service starts only when that group exists.
-            let mut node = entry(EntryKind::Autostart, "taco-node", "taco-node", Some("Taco node"));
-            node.args = vec!["run".into(), "--group-dir".into(), "{config}/node".into()];
-            node.when_exists = Some("{config}/node/group.state".into());
-            vec![entry(EntryKind::Launcher, "taco-node", "taco-node", None), node]
+            // As on Windows, the autostart program is the tray (`taco-tray`, the node with its icon in the
+            // notification area), which finds the group of this device by itself. Its autostart file is named like
+            // the one the tray writes when its menu switches login start on or off. `taco-node` stays a command.
+            vec![
+                entry(EntryKind::Launcher, "taco-node", "taco-node", None),
+                entry(EntryKind::Autostart, "taco-tray", "taco-tray", Some("Taco node")),
+            ]
         }
         ("taco-installer", true) => vec![
             entry(EntryKind::Shortcut, "Taco Installer", "taco-installer-window.exe", Some("Taco Installer")),
             entry(EntryKind::Launcher, "taco-installer", "taco-installer.exe", None),
         ],
-        ("taco-installer", false) => vec![
-            entry(EntryKind::Launcher, "taco-installer", "taco-installer", None),
-            entry(EntryKind::Shortcut, "taco-installer", "taco-installer-window", Some("Taco Installer")),
-        ],
+        ("taco-installer", false) => vec![entry(EntryKind::Launcher, "taco-installer", "taco-installer", None), {
+            let mut shortcut =
+                entry(EntryKind::Shortcut, "taco-installer", "taco-installer-window", Some("Taco Installer"));
+            shortcut.wm_class = Some("taco-installer".into());
+            shortcut
+        }],
         ("rust-analyzer", true) => {
             // The editor and the node start `rust-analyzer` by name, and Windows finds only `rust-analyzer.exe`.
             let mut e = entry(EntryKind::Launcher, "rust-analyzer", "rust-analyzer.exe", None);
@@ -116,7 +132,7 @@ pub fn apply(ctx: &Context, pkg_dir: &Path, entries: &[Entry]) -> Result<Vec<App
             out.extend(agents::apply(ctx.layout, ctx.agents, e, &exe, ctx.warn)?);
             continue;
         }
-        platform::apply_one(ctx, e, &exe, &mut out)?;
+        platform::apply_one(ctx, e, pkg_dir, &exe, &mut out)?;
     }
     Ok(out)
 }
@@ -166,12 +182,12 @@ pub fn clear_product(ctx: &Context) -> Result<()> {
 
 /// Writes a file next to its place and renames it, so that nobody reads half of it.
 #[cfg(not(windows))]
-fn write_atomic(path: &Path, text: &str) -> Result<()> {
+fn write_atomic(path: &Path, content: impl AsRef<[u8]>) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).ctx(|| format!("create {}", dir.display()))?;
     }
     let tmp = path.with_extension("tmp-taco");
-    fs::write(&tmp, text).ctx(|| format!("write {}", tmp.display()))?;
+    fs::write(&tmp, content).ctx(|| format!("write {}", tmp.display()))?;
     fs::rename(&tmp, path).ctx(|| format!("replace {}", path.display()))
 }
 
@@ -183,22 +199,203 @@ fn choose_start_folder(desktop: Option<PathBuf>, profile: Option<PathBuf>) -> Op
 
 #[cfg(not(windows))]
 mod platform {
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::process::running_in;
 
-    fn quote(arg: &str) -> String {
-        if arg.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\\' | '$' | '`')) {
-            format!("\"{}\"", arg.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`"))
-        } else {
-            arg.to_string()
+    /// Quotes one argument of an `Exec` line (desktop entry specification, "The Exec key"): an argument with a
+    /// reserved character is put in double quotes, `"` `` ` `` `$` and `\` get a backslash inside them, and the
+    /// backslashes are doubled once more because the file's string layer reads `\\` as `\`. `%` is `%%`.
+    pub(super) fn exec_quote(arg: &str) -> String {
+        let arg = arg.replace('%', "%%");
+        let reserved = |c: char| c.is_whitespace() || "\"'\\><~|&;$*?#()`".contains(c);
+        if !arg.chars().any(reserved) {
+            return arg;
         }
+        let mut out = String::from("\"");
+        for c in arg.chars() {
+            match c {
+                '\\' => out.push_str("\\\\\\\\"),
+                '"' | '`' | '$' => {
+                    out.push_str("\\\\");
+                    out.push(c);
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
     }
 
     fn command_line(exe: &Path, args: &[String]) -> String {
-        let mut parts = vec![quote(&exe.to_string_lossy())];
-        parts.extend(args.iter().map(|a| quote(a)));
+        let mut parts = vec![exec_quote(&exe.to_string_lossy())];
+        parts.extend(args.iter().map(|a| exec_quote(a)));
         parts.join(" ")
+    }
+
+    /// The icons a package carries for the icon theme: `share/icons/hicolor/<size>/apps/<name>.png` (or `.svg` in
+    /// `scalable`), as pairs of the file and its place below the user's `icons` folder. The name of the first one
+    /// (sorted) is the `Icon` of the shortcut.
+    fn package_icons(pkg_dir: &Path) -> Vec<(PathBuf, PathBuf)> {
+        let theme = pkg_dir.join("share").join("icons").join("hicolor");
+        let mut out = Vec::new();
+        let Ok(sizes) = fs::read_dir(&theme) else { return out };
+        for size in sizes.flatten() {
+            let apps = size.path().join("apps");
+            let Ok(files) = fs::read_dir(&apps) else { continue };
+            for f in files.flatten() {
+                let path = f.path();
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+                if path.is_file() && matches!(ext, "png" | "svg") {
+                    let rel = Path::new("hicolor").join(size.file_name()).join("apps").join(f.file_name());
+                    out.push((path, rel));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Lets the desktop know of a changed `.desktop` file (the MIME handler cache). Missing tool, no problem.
+    fn refresh_desktop_database(ctx: &Context) {
+        if !ctx.activate {
+            return;
+        }
+        let _ = Command::new("update-desktop-database")
+            .arg("-q")
+            .arg(&ctx.layout.shortcut_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    /// Says once per run that the folder of the launchers is not on the `PATH`.
+    fn note_path(ctx: &Context) {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        let bin = &ctx.layout.bin_dir;
+        let on_path = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d == *bin));
+        if !on_path && !SAID.swap(true, Ordering::Relaxed) {
+            (ctx.warn)(&format!(
+                "{} is not on the PATH, so `taco` is not found in a terminal yet; add this line to ~/.profile: export PATH=\"{}:$PATH\"",
+                bin.display(),
+                bin.display()
+            ));
+        }
+    }
+
+    fn desktop_text(e: &Entry, exe: &Path, args: &[String], icon: Option<&str>) -> String {
+        let title = e.title.clone().unwrap_or_else(|| e.name.clone());
+        let mut exec = command_line(exe, args);
+        if !e.mime.is_empty() {
+            exec.push_str(" %F");
+        }
+        // The installer is a settings tool; everything else of Taco is for development.
+        let installer =
+            Path::new(&e.exe).file_name().is_some_and(|n| n.to_string_lossy().starts_with("taco-installer"));
+        let categories = if installer { "System;Settings;" } else { "Development;IDE;" };
+        let mut text = format!("[Desktop Entry]\nType=Application\nVersion=1.0\nName={title}\nExec={exec}\n");
+        if let Some(icon) = icon {
+            text.push_str(&format!("Icon={icon}\n"));
+        }
+        text.push_str(&format!("Terminal=false\nCategories={categories}\n"));
+        if let Some(class) = &e.wm_class {
+            text.push_str(&format!("StartupWMClass={class}\n"));
+        }
+        if !e.mime.is_empty() {
+            text.push_str(&format!("MimeType={};\n", e.mime.join(";")));
+        }
+        text
+    }
+
+    pub fn apply_one(ctx: &Context, e: &Entry, pkg_dir: &Path, exe: &Path, out: &mut Vec<Applied>) -> Result<()> {
+        let layout = ctx.layout;
+        let applied = |kind: &str, path: &Path| Applied {
+            kind: kind.into(),
+            location: path.to_string_lossy().into_owned(),
+            unit: None,
+        };
+        match e.kind {
+            // Agent kinds are made by `agents::apply` before this is called.
+            EntryKind::Agent => {}
+            EntryKind::Launcher => {
+                let link = layout.bin_dir.join(&e.name);
+                fs::create_dir_all(&layout.bin_dir).ctx(|| format!("create {}", layout.bin_dir.display()))?;
+                if let Ok(meta) = fs::symlink_metadata(&link)
+                    && !meta.file_type().is_symlink()
+                {
+                    return Err(Error::Other(format!("{} exists and is not a link; not replacing it", link.display())));
+                }
+                let tmp = layout.bin_dir.join(format!(".{}.tmp-taco", e.name));
+                let _ = fs::remove_file(&tmp);
+                std::os::unix::fs::symlink(exe, &tmp).ctx(|| format!("link {}", tmp.display()))?;
+                fs::rename(&tmp, &link).ctx(|| format!("replace {}", link.display()))?;
+                out.push(applied("link", &link));
+                note_path(ctx);
+            }
+            EntryKind::Shortcut => {
+                // The icons of the package go into the icon theme first, so the file never names a missing icon.
+                let icons = package_icons(pkg_dir);
+                for (src, rel) in &icons {
+                    let dest = layout.icon_dir.join(rel);
+                    let bytes = fs::read(src).ctx(|| format!("read {}", src.display()))?;
+                    write_atomic(&dest, bytes)?;
+                    out.push(applied("file", &dest));
+                }
+                let icon = icons.first().and_then(|(_, rel)| rel.file_stem()).map(|s| s.to_string_lossy().into_owned());
+                let path = layout.shortcut_dir.join(format!("{}.desktop", e.name));
+                write_atomic(&path, desktop_text(e, exe, &expanded_args(layout, &e.args), icon.as_deref()))?;
+                out.push(applied("file", &path));
+                refresh_desktop_database(ctx);
+            }
+            EntryKind::Autostart => {
+                // The file the tray's own menu writes when it switches the start at login on.
+                let path = layout.autostart_dir.join(format!("{}.desktop", e.name));
+                let title = e.title.clone().unwrap_or_else(|| e.name.clone());
+                let text = format!(
+                    "[Desktop Entry]\nType=Application\nName={title}\nExec={}\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
+                    command_line(exe, &expanded_args(layout, &e.args))
+                );
+                write_atomic(&path, text)?;
+                out.push(applied("file", &path));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn remove_one(ctx: &Context, a: &Applied) -> Result<()> {
+        // An install of 2026-12-04 or earlier made a systemd user unit for the node; it is turned off here.
+        if let Some(unit) = &a.unit
+            && ctx.activate
+        {
+            systemctl(ctx, &["disable", "--now", unit]);
+        }
+        match fs::remove_file(&a.location) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::io(format!("remove {}", a.location), e)),
+        }
+        if a.unit.is_some() && ctx.activate {
+            systemctl(ctx, &["daemon-reload"]);
+        }
+        let location = Path::new(&a.location);
+        // An icon leaves empty size folders behind; the theme folder `hicolor` itself stays.
+        let theme = ctx.layout.icon_dir.join("hicolor");
+        if location.starts_with(&theme) {
+            for dir in location.ancestors().skip(1).take_while(|d| *d != theme && d.starts_with(&theme)) {
+                if fs::remove_dir(dir).is_err() {
+                    break;
+                }
+            }
+        }
+        if location.parent() == Some(ctx.layout.shortcut_dir.as_path()) {
+            refresh_desktop_database(ctx);
+        }
+        Ok(())
     }
 
     fn systemctl(ctx: &Context, args: &[&str]) {
@@ -220,85 +417,66 @@ mod platform {
         }
     }
 
-    pub fn apply_one(ctx: &Context, e: &Entry, exe: &Path, out: &mut Vec<Applied>) -> Result<()> {
-        let layout = ctx.layout;
-        match e.kind {
-            // Agent kinds are made by `agents::apply` before this is called.
-            EntryKind::Agent => {}
-            EntryKind::Launcher => {
-                let link = layout.bin_dir.join(&e.name);
-                fs::create_dir_all(&layout.bin_dir).ctx(|| format!("create {}", layout.bin_dir.display()))?;
-                if let Ok(meta) = fs::symlink_metadata(&link)
-                    && !meta.file_type().is_symlink()
-                {
-                    return Err(Error::Other(format!("{} exists and is not a link; not replacing it", link.display())));
-                }
-                let tmp = layout.bin_dir.join(format!(".{}.tmp-taco", e.name));
-                let _ = fs::remove_file(&tmp);
-                std::os::unix::fs::symlink(exe, &tmp).ctx(|| format!("link {}", tmp.display()))?;
-                fs::rename(&tmp, &link).ctx(|| format!("replace {}", link.display()))?;
-                out.push(Applied { kind: "link".into(), location: link.to_string_lossy().into_owned(), unit: None });
-            }
-            EntryKind::Shortcut => {
-                let path = layout.shortcut_dir.join(format!("{}.desktop", e.name));
-                let title = e.title.clone().unwrap_or_else(|| e.name.clone());
-                let text = format!(
-                    "[Desktop Entry]\nType=Application\nName={title}\nExec={}\nTerminal=false\nCategories=Development;\n",
-                    command_line(exe, &expanded_args(layout, &e.args))
-                );
-                write_atomic(&path, &text)?;
-                out.push(Applied { kind: "file".into(), location: path.to_string_lossy().into_owned(), unit: None });
-            }
-            EntryKind::Autostart => {
-                let unit = format!("{}.service", e.name);
-                let path = layout.unit_dir.join(&unit);
-                let title = e.title.clone().unwrap_or_else(|| e.name.clone());
-                let condition = match &e.when_exists {
-                    Some(p) => format!("ConditionPathExists={}\n", expand(layout, p)),
-                    None => String::new(),
-                };
-                let text = format!(
-                    "[Unit]\nDescription={title}\n{condition}\n[Service]\nExecStart={}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n",
-                    command_line(exe, &expanded_args(layout, &e.args))
-                );
-                write_atomic(&path, &text)?;
-                if ctx.activate {
-                    systemctl(ctx, &["daemon-reload"]);
-                    systemctl(ctx, &["enable", &unit]);
-                }
-                out.push(Applied {
-                    kind: "file".into(),
-                    location: path.to_string_lossy().into_owned(),
-                    unit: Some(unit),
-                });
-            }
-        }
-        Ok(())
+    /// The running copies of the program of an entry that were started from the install folder. A program of the
+    /// same name from somewhere else (a build of the user's) is not touched.
+    fn running(ctx: &Context, e: &Entry) -> Vec<u32> {
+        let name = Path::new(&e.exe).file_name().map(|n| n.to_os_string());
+        running_in(&ctx.layout.packages_dir())
+            .into_iter()
+            .filter(|r| r.exe.file_name().map(|n| n.to_os_string()) == name)
+            .map(|r| r.pid)
+            .collect()
     }
 
-    pub fn remove_one(ctx: &Context, a: &Applied) -> Result<()> {
-        if let Some(unit) = &a.unit
-            && ctx.activate
-        {
-            systemctl(ctx, &["disable", "--now", unit]);
-        }
-        match fs::remove_file(&a.location) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(Error::io(format!("remove {}", a.location), e)),
-        }
-        if a.unit.is_some() && ctx.activate {
-            systemctl(ctx, &["daemon-reload"]);
-        }
-        Ok(())
-    }
-
-    pub fn restart(ctx: &Context, e: &Entry, _exe: &Path) {
-        systemctl(ctx, &["restart", &format!("{}.service", e.name)]);
+    fn signal(signal: &str, pids: &[u32]) {
+        let _ = Command::new("kill")
+            .arg(signal)
+            .args(pids.iter().map(u32::to_string))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 
     pub fn stop(ctx: &Context, e: &Entry) {
-        systemctl(ctx, &["stop", &format!("{}.service", e.name)]);
+        let pids = running(ctx, e);
+        if pids.is_empty() {
+            return;
+        }
+        // The node ends cleanly on SIGTERM; a program that has not ended in five seconds is killed.
+        signal("-TERM", &pids);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !running(ctx, e).is_empty() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let left = running(ctx, e);
+        if !left.is_empty() {
+            signal("-KILL", &left);
+        }
+    }
+
+    pub fn restart(ctx: &Context, e: &Entry, exe: &Path) {
+        stop(ctx, e);
+        // A program of its own process group outlives this one and its terminal's hang-up. It starts in the install
+        // folder, which stays when a version folder goes.
+        let start_in = if ctx.layout.root.is_dir() { ctx.layout.root.clone() } else { PathBuf::from("/") };
+        let spawned = Command::new(exe)
+            .args(expanded_args(ctx.layout, &e.args))
+            .current_dir(start_in)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn();
+        match spawned {
+            // Reaped when it ends, so a window that stays open leaves no zombie.
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(err) => (ctx.warn)(&format!("cannot start {}: {err}", exe.display())),
+        }
     }
 
     pub fn set_product(_ctx: &Context, _version: &str, _installer_exe: Option<&Path>) -> Result<()> {
@@ -308,6 +486,46 @@ mod platform {
     pub fn clear_product(_ctx: &Context) -> Result<()> {
         Ok(())
     }
+}
+
+/// Puts a copy of `src` at `dest`, also when `dest` is a program that is running. Windows refuses to overwrite a
+/// running program but lets it be renamed: the old file moves aside to `<name>.old-<pid>-<n>`, the new one is copied
+/// in, and the old one is removed now if it can be, else by a later call (it is in use until that program ends).
+/// Nothing is written when `dest` already has the same bytes.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn replace_file(src: &Path, dest: &Path) -> std::io::Result<()> {
+    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let aside_prefix = format!("{name}.old-");
+    if let Some(dir) = dest.parent()
+        && let Ok(entries) = fs::read_dir(dir)
+    {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with(&aside_prefix) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+    if let (Ok(a), Ok(b)) = (fs::read(src), fs::read(dest))
+        && a == b
+    {
+        return Ok(());
+    }
+    let first = match fs::copy(src, dest) {
+        Ok(_) => return Ok(()),
+        Err(e) => e,
+    };
+    if !dest.exists() {
+        return Err(first);
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let aside = dest.with_file_name(format!("{aside_prefix}{}-{stamp}", std::process::id()));
+    fs::rename(dest, &aside).map_err(|_| first)?;
+    if let Err(e) = fs::copy(src, dest) {
+        let _ = fs::rename(&aside, dest);
+        return Err(e);
+    }
+    let _ = fs::remove_file(&aside);
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -480,7 +698,7 @@ pub(crate) mod platform {
         )
     }
 
-    pub fn apply_one(ctx: &Context, e: &Entry, exe: &Path, out: &mut Vec<Applied>) -> Result<()> {
+    pub fn apply_one(ctx: &Context, e: &Entry, _pkg_dir: &Path, exe: &Path, out: &mut Vec<Applied>) -> Result<()> {
         match e.kind {
             // Agent kinds are made by `agents::apply` before this is called.
             EntryKind::Agent => {}
@@ -665,7 +883,7 @@ pub(crate) mod platform {
             let dest = dir.join(src.file_name().unwrap_or_else(|| std::ffi::OsStr::new("taco-installer.exe")));
             fs::create_dir_all(&dir).ctx(|| format!("create {}", dir.display()))?;
             let same = fs::canonicalize(src).ok() == fs::canonicalize(&dest).ok();
-            if !same && let Err(e) = fs::copy(src, &dest) {
+            if !same && let Err(e) = super::replace_file(src, &dest) {
                 if dest.exists() {
                     (ctx.warn)(&format!("keeping the installer copy that is already in {}: {e}", dir.display()));
                 } else {
@@ -709,6 +927,47 @@ pub(crate) mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_replaced_and_old_copies_are_cleaned_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dest) = (dir.path().join("new.exe"), dir.path().join("taco-installer.exe"));
+        fs::write(&src, b"new").unwrap();
+        fs::write(&dest, b"old").unwrap();
+        fs::write(dir.path().join("taco-installer.exe.old-1-2"), b"leftover").unwrap();
+        replace_file(&src, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
+        assert!(!dir.path().join("taco-installer.exe.old-1-2").exists(), "a leftover from an earlier run is removed");
+        // The same bytes again: nothing to do.
+        replace_file(&src, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
+    }
+
+    /// A running program can be renamed but not overwritten, like a file held open with read and delete sharing only.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_in_use_is_moved_aside_and_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_DELETE: u32 = 4;
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dest) = (dir.path().join("new.exe"), dir.path().join("taco-installer.exe"));
+        fs::write(&src, b"new").unwrap();
+        fs::write(&dest, b"old").unwrap();
+        let held =
+            fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(&dest).unwrap();
+        assert!(fs::copy(&src, &dest).is_err(), "the held file cannot be overwritten");
+        replace_file(&src, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
+        // A held file that allows deletion may already be gone (a running program cannot be deleted and waits
+        // beside it until a later call); either way the next call leaves no old copy.
+        drop(held);
+        replace_file(&src, &dest).unwrap();
+        assert!(
+            !fs::read_dir(dir.path()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".old-")),
+            "the next call removes it"
+        );
+    }
 
     #[test]
     fn names_and_programs_are_checked() {
@@ -761,27 +1020,76 @@ mod tests {
             config_dir: dir.path().join("config"),
             shortcut_dir: dir.path().join("applications"),
             bin_dir: dir.path().join("bin"),
-            unit_dir: dir.path().join("units"),
+            autostart_dir: dir.path().join("autostart"),
+            icon_dir: dir.path().join("icons"),
         };
         let pkg = dir.path().join("pkg");
-        fs::create_dir_all(&pkg).unwrap();
+        let icons = pkg.join("share/icons/hicolor/48x48/apps");
+        fs::create_dir_all(&icons).unwrap();
+        fs::write(icons.join("taco.png"), b"png").unwrap();
         fs::write(pkg.join("taco"), b"x").unwrap();
         fs::write(pkg.join("taco-node"), b"x").unwrap();
+        fs::write(pkg.join("taco-tray"), b"x").unwrap();
         let warn = |_: &str| {};
         let agents = AgentContext::default();
         let ctx = Context { layout: &layout, activate: false, warn: &warn, agents: &agents };
         let mut entries = default_entries("taco-editor");
         entries.extend(default_entries("taco-node"));
         let applied = apply(&ctx, &pkg, &entries).unwrap();
-        assert_eq!(applied.len(), 4);
+        assert_eq!(applied.len(), 5);
         assert_eq!(fs::read_link(layout.bin_dir.join("taco")).unwrap(), pkg.join("taco"));
-        let desktop = fs::read_to_string(layout.shortcut_dir.join("taco.desktop")).unwrap();
-        assert!(desktop.contains("Name=Taco") && desktop.contains("Exec="));
-        let unit = fs::read_to_string(layout.unit_dir.join("taco-node.service")).unwrap();
-        assert!(unit.contains("ExecStart=") && unit.contains("WantedBy=default.target"));
+        let desktop = fs::read_to_string(layout.shortcut_dir.join("pl.taco.editor.desktop")).unwrap();
+        for line in [
+            "Name=Taco
+",
+            "Icon=taco
+",
+            "StartupWMClass=pl.taco.editor
+",
+            "MimeType=inode/directory;
+",
+            "Terminal=false
+",
+        ] {
+            assert!(
+                desktop.contains(line),
+                "{line:?} is missing from
+{desktop}"
+            );
+        }
+        assert!(
+            desktop.contains(&format!(
+                "Exec={} %F
+",
+                pkg.join("taco").display()
+            )),
+            "{desktop}"
+        );
+        assert_eq!(fs::read(layout.icon_dir.join("hicolor/48x48/apps/taco.png")).unwrap(), b"png");
+        let autostart = fs::read_to_string(layout.autostart_dir.join("taco-tray.desktop")).unwrap();
+        assert!(
+            autostart.contains(&format!(
+                "Exec={}
+",
+                pkg.join("taco-tray").display()
+            )),
+            "{autostart}"
+        );
         remove(&ctx, &applied).unwrap();
         assert!(fs::symlink_metadata(layout.bin_dir.join("taco")).is_err());
-        assert!(!layout.unit_dir.join("taco-node.service").exists());
+        assert!(!layout.autostart_dir.join("taco-tray.desktop").exists());
+        assert!(!layout.shortcut_dir.join("pl.taco.editor.desktop").exists());
+        assert!(!layout.icon_dir.join("hicolor/48x48").exists(), "the empty size folder is removed");
+        assert!(layout.icon_dir.join("hicolor").exists(), "the theme folder stays");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn exec_arguments_are_quoted_for_the_desktop_file() {
+        assert_eq!(platform::exec_quote("/home/a/taco"), "/home/a/taco");
+        assert_eq!(platform::exec_quote("/home/a b/taco"), "\"/home/a b/taco\"");
+        assert_eq!(platform::exec_quote("100%"), "100%%");
+        assert_eq!(platform::exec_quote("a$b"), r#""a\\$b""#);
     }
 
     #[cfg(not(windows))]
@@ -793,7 +1101,8 @@ mod tests {
             config_dir: dir.path().join("config"),
             shortcut_dir: dir.path().join("applications"),
             bin_dir: dir.path().join("bin"),
-            unit_dir: dir.path().join("units"),
+            autostart_dir: dir.path().join("autostart"),
+            icon_dir: Default::default(),
         };
         fs::create_dir_all(&layout.bin_dir).unwrap();
         fs::write(layout.bin_dir.join("taco"), b"mine").unwrap();
@@ -811,6 +1120,8 @@ mod tests {
             args: vec![],
             when_exists: None,
             direct: false,
+            wm_class: None,
+            mime: vec![],
         }];
         assert!(apply(&ctx, &pkg, &entries).is_err());
         assert_eq!(fs::read(layout.bin_dir.join("taco")).unwrap(), b"mine");
