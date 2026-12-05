@@ -183,6 +183,13 @@ belong to the release of their version.
   features" (`HKCU\...\Uninstall\Taco`), a folder on the `PATH`, the `[agents]` entries of `machine.toml`.
   The `PATH` entry on Windows is `<root>\bin` in the `Path` value of `HKCU\Environment`; each `launcher` entry
   is a `.cmd` shim in that folder, and the folder leaves the `Path` with its last shim.
+- On Windows a program that starts at login (the tray of the node) is started from `<root>\stable\<name>.exe`, a hard
+  link (or a copy) of the current version's file that every install, update, rollback and repair writes again; the
+  `Run` value names that path. The firewall's approval of a program that accepts inbound connections is bound to its
+  path, and the path inside `packages/<id>/<version>` is new with every update, so the prompt (or a rule the user
+  made) would apply to one version only. The path in `stable` stays, and so does the approval. The installer does not
+  touch the firewall, which would need administrator rights. A program that cannot be linked or copied there is
+  started from its version folder, with a note. Uninstall removes the folder.
 - A Windows Start-menu shortcut starts its program with the Desktop as the working directory
   (`SHGetKnownFolderPath(FOLDERID_Desktop)`, so a Desktop that OneDrive moved is found), or the profile folder when
   the Desktop cannot be resolved; the Taco shortcut has no arguments. Repair and update write the shortcut again,

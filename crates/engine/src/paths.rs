@@ -84,6 +84,14 @@ impl Layout {
         self.root.join("cache")
     }
 
+    /// Windows: the programs that start at login, each at one path for good (`<root>\stable\taco-tray.exe`). The
+    /// firewall's approval of a program belongs to its path, and a package version has a path of its own, so a
+    /// program that runs from here keeps its approval through updates. Each is a hard link (or a copy) of the
+    /// current version's file.
+    pub fn stable_dir(&self) -> PathBuf {
+        self.root.join("stable")
+    }
+
     /// The folder of the installer's own copy (the program that the uninstall entry starts).
     pub fn installer_dir(&self) -> PathBuf {
         self.root.join("bin")

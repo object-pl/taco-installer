@@ -667,6 +667,26 @@ pub(crate) mod platform {
         Ok(())
     }
 
+    /// Makes `<root>\stable\<name>` the same program as `exe` and returns that path.
+    fn make_stable(layout: &Layout, exe: &Path) -> Result<PathBuf> {
+        let name = exe.file_name().ok_or_else(|| Error::Other(format!("{} has no file name", exe.display())))?;
+        let dir = layout.stable_dir();
+        fs::create_dir_all(&dir).ctx(|| format!("create {}", dir.display()))?;
+        let dest = dir.join(name);
+        link_or_copy(exe, &dest)?;
+        Ok(dest)
+    }
+
+    /// The program to start for an autostart entry: the stable path when it holds this version's file (the
+    /// same size; it is a link of it or a copy), else the file of the version folder.
+    fn start_path(layout: &Layout, exe: &Path) -> PathBuf {
+        let stable = exe.file_name().map(|n| layout.stable_dir().join(n));
+        match stable {
+            Some(s) if fs::metadata(&s).ok().map(|m| m.len()) == fs::metadata(exe).ok().map(|m| m.len()) => s,
+            _ => exe.to_path_buf(),
+        }
+    }
+
     /// The path of a known folder of the user (`FOLDERID_*`), as the shell resolves it, so a Desktop that
     /// OneDrive or the user moved is found where it is.
     fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
@@ -752,7 +772,27 @@ pub(crate) mod platform {
                     .create_subkey(RUN_KEY)
                     .map_err(|e| registry_error("open the Run key", e))?
                     .0;
-                let mut value = quote(&exe.to_string_lossy());
+                // The program runs from a path that stays the same through updates (see `Layout::stable_dir`):
+                // the firewall's approval of an inbound program is bound to its path, and the path of a package
+                // version is new with every update.
+                let run = match make_stable(ctx.layout, exe) {
+                    Ok(stable) => {
+                        out.push(Applied {
+                            kind: "file".into(),
+                            location: stable.to_string_lossy().into_owned(),
+                            unit: None,
+                        });
+                        stable
+                    }
+                    Err(err) => {
+                        (ctx.warn)(&format!(
+                            "{} starts from its version folder: {err}; the firewall will ask again after an update",
+                            image_name(exe)
+                        ));
+                        exe.to_path_buf()
+                    }
+                };
+                let mut value = quote(&run.to_string_lossy());
                 for a in expanded_args(ctx.layout, &e.args) {
                     value.push(' ');
                     value.push_str(&quote(&a));
@@ -768,7 +808,7 @@ pub(crate) mod platform {
         Ok(())
     }
 
-    pub fn remove_one(_ctx: &Context, a: &Applied) -> Result<()> {
+    pub fn remove_one(ctx: &Context, a: &Applied) -> Result<()> {
         if a.kind == "path" {
             // The folder leaves the Path with its last command shim.
             let dir = Path::new(&a.location);
@@ -797,11 +837,33 @@ pub(crate) mod platform {
             }
             return Ok(());
         }
-        match fs::remove_file(&a.location) {
+        let location = Path::new(&a.location);
+        let in_stable = location.parent() == Some(ctx.layout.stable_dir().as_path());
+        let mut result = match fs::remove_file(&a.location) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(Error::io(format!("remove {}", a.location), e)),
+        };
+        if in_stable {
+            // A program that is still ending cannot be deleted but can be renamed; what is left of it goes with
+            // the next replace or with the install folder.
+            if result.is_err() && location.exists() {
+                let aside = location.with_extension("exe.old-taco");
+                let _ = fs::remove_file(&aside);
+                if fs::rename(location, &aside).is_ok() {
+                    result = Ok(());
+                }
+            }
+            if let Ok(left) = fs::read_dir(ctx.layout.stable_dir()) {
+                for f in left.flatten() {
+                    if f.file_name().to_string_lossy().ends_with(".old-taco") {
+                        let _ = fs::remove_file(f.path());
+                    }
+                }
+            }
+            let _ = fs::remove_dir(ctx.layout.stable_dir());
         }
+        result
     }
 
     fn image_name(exe: &Path) -> String {
@@ -858,6 +920,8 @@ pub(crate) mod platform {
 
     pub fn restart(ctx: &Context, e: &Entry, exe: &Path) {
         stop(ctx, e);
+        // From the path that an update does not change, so that the firewall's approval of it stays.
+        let exe = &start_path(ctx.layout, exe);
         // The node outlives this program. It must not inherit the handles this program got from its caller:
         // a pipe that a script reads our output through would stay open until the node ends.
         let spawned = without_inherited_std_handles(|| {
