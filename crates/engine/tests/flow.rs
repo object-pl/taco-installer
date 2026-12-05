@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use taco_installer_engine::testkit::{FeedServer, FeedSpec, PackageSpec, TestKey};
-use taco_installer_engine::{Error, Installer, Layout, Options};
+use taco_installer_engine::{Error, Installer, Layout, NodeService, Options};
 
 struct Env {
     _dir: tempfile::TempDir,
@@ -35,6 +35,8 @@ impl Env {
             feed_url: Some(format!("{}/stable.json", self.server.base_url())),
             feed_key: Some(self.key.public_hex()),
             activate: false,
+            // The machine of the test may or may not have a display; the entries must not depend on it.
+            node_service: NodeService::Autostart,
             ..Options::default()
         }
     }
@@ -432,4 +434,27 @@ fn two_installers_do_not_work_on_one_folder_at_once() {
     assert!(matches!(b.fetch_feed(), Err(Error::Locked(_))));
     drop(a);
     b.fetch_feed().unwrap();
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_machine_without_a_session_gets_the_unit_and_a_switch_replaces_it() {
+    let env = Env::new();
+    env.publish(&mut editor_feed("1.0.0", "2026-12-02T12:00:00Z"));
+    let unit = env.layout.unit_dir.join("taco-node.service");
+    let desktop = env.layout.autostart_dir.join("taco-tray.desktop");
+    let install_with = |mode| {
+        let mut i = Installer::with_layout(env.layout.clone(), Options { node_service: mode, ..env.opts() }).unwrap();
+        let feed = i.fetch_feed().unwrap();
+        i.install(&feed, &["editor".into()], &[]).unwrap();
+    };
+    install_with(NodeService::Systemd);
+    assert!(unit.is_file() && !desktop.exists());
+    env.publish(&mut editor_feed("2.0.0", "2026-12-02T13:00:00Z"));
+    let mut i =
+        Installer::with_layout(env.layout.clone(), Options { node_service: NodeService::Autostart, ..env.opts() })
+            .unwrap();
+    let feed = i.fetch_feed().unwrap();
+    i.update(&feed, None).unwrap();
+    assert!(desktop.is_file() && !unit.exists(), "the update of another mode leaves one entry");
 }
