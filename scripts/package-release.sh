@@ -6,7 +6,8 @@
 # <target> is x86_64-pc-windows-msvc or x86_64-unknown-linux-gnu. Writes to <out-dir>:
 #   taco-installer-<version>-<target>.zip (Windows) or .tar.zst (Linux)
 #       the installer package of the feed's `installer` block: taco-installer and taco-installer-window at the top
-#       level, with LICENSE and licenses/ (the font and icon licences of the window)
+#       level, with LICENSE and licenses/ (the font and icon licences of the window); the Linux one also holds
+#       share/icons/hicolor (the icon of the launcher)
 #   TacoSetup.exe (Windows) or taco-setup (Linux)
 #       the bootstrapper, a copy of taco-setup
 set -euo pipefail
@@ -25,6 +26,12 @@ for f in taco-installer taco-installer-window; do cp "$release/$f$ext" "$stage/$
 cp "$repo/LICENSE" "$stage/LICENSE"
 mkdir "$stage/licenses"
 cp "$repo"/crates/window/assets/fonts/LICENSE-*.txt "$stage/licenses/"
+# The Linux package also carries the icon of the installer for the icon theme (assets/hicolor, made with `make-icon`);
+# the installer copies it to ~/.local/share/icons. Windows has the icon inside the .exe.
+if [ -z "$ext" ]; then
+    mkdir -p "$stage/share/icons"
+    cp -r "$repo/assets/hicolor" "$stage/share/icons/hicolor"
+fi
 
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
