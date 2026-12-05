@@ -1064,6 +1064,7 @@ pub fn collection() -> Collection<InstallerWorld> {
         (r#"^the install folder holds no packages and no state$"#.into(), root_is_gone),
         (r#"^the node runs from the installed version$"#.into(), node_runs),
         (format!(r#"^the node runs from version {Q}$"#), node_runs),
+        (r#"^the node does not run$"#.into(), node_stopped),
         (r#"^the node autostart file (exists|does not exist)$"#.into(), node_autostart_file_is),
         (format!(r#"^the installer package is installed at version {Q}$"#), installer_pkg_at),
         (r#"^the installer package is not installed$"#.into(), installer_pkg_absent),
