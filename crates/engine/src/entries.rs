@@ -488,6 +488,46 @@ mod platform {
     }
 }
 
+/// Puts a copy of `src` at `dest`, also when `dest` is a program that is running. Windows refuses to overwrite a
+/// running program but lets it be renamed: the old file moves aside to `<name>.old-<pid>-<n>`, the new one is copied
+/// in, and the old one is removed now if it can be, else by a later call (it is in use until that program ends).
+/// Nothing is written when `dest` already has the same bytes.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn replace_file(src: &Path, dest: &Path) -> std::io::Result<()> {
+    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let aside_prefix = format!("{name}.old-");
+    if let Some(dir) = dest.parent()
+        && let Ok(entries) = fs::read_dir(dir)
+    {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with(&aside_prefix) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+    if let (Ok(a), Ok(b)) = (fs::read(src), fs::read(dest))
+        && a == b
+    {
+        return Ok(());
+    }
+    let first = match fs::copy(src, dest) {
+        Ok(_) => return Ok(()),
+        Err(e) => e,
+    };
+    if !dest.exists() {
+        return Err(first);
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let aside = dest.with_file_name(format!("{aside_prefix}{}-{stamp}", std::process::id()));
+    fs::rename(dest, &aside).map_err(|_| first)?;
+    if let Err(e) = fs::copy(src, dest) {
+        let _ = fs::rename(&aside, dest);
+        return Err(e);
+    }
+    let _ = fs::remove_file(&aside);
+    Ok(())
+}
+
 #[cfg(windows)]
 pub(crate) mod platform {
     use std::os::windows::process::CommandExt;
