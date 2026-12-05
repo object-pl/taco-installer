@@ -1042,6 +1042,7 @@ pub fn collection() -> Collection<InstallerWorld> {
         (format!(r#"^the device {Q} has the app {Q} signed by {Q}$"#), device_has_app),
         (r#"^adb is not installed$"#.into(), no_adb),
         (format!(r#"^the environment variable {Q} is set to {Q}$"#), env_is_set),
+        (format!(r#"^the node service is {Q}$"#), node_service_is),
     ];
     for (pattern, run) in actions {
         c = c.given(None, re(&pattern), run).when(None, re(&pattern), run);
@@ -1082,7 +1083,6 @@ pub fn collection() -> Collection<InstallerWorld> {
         (format!(r#"^the autostart file says {Q}$"#), autostart_file_says),
         (r#"^the desktop file is gone$"#.into(), desktop_file_gone),
         (r#"^the autostart file is gone$"#.into(), autostart_file_gone),
-        (format!(r#"^the node service is {Q}$"#), node_service_is),
         (r#"^the node unit (exists|does not exist)$"#.into(), node_unit_exists),
         (format!(r#"^the node unit says {Q}$"#), node_unit_says),
         (r#"^the tray autostart file (exists|does not exist)$"#.into(), tray_autostart_file_exists),
