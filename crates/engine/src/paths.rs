@@ -2,7 +2,8 @@
 //!
 //! Windows: the root is `%LOCALAPPDATA%\Programs\Taco`, the Start menu folder is under `%APPDATA%`.
 //! Linux: the root is `$XDG_DATA_HOME/taco` or `~/.local/share/taco`, launchers go to `~/.local/bin`,
-//! `.desktop` files to `$XDG_DATA_HOME/applications`, systemd user units to `$XDG_CONFIG_HOME/systemd/user`.
+//! `.desktop` files to `$XDG_DATA_HOME/applications`, icons to `$XDG_DATA_HOME/icons`, autostart files to
+//! `$XDG_CONFIG_HOME/autostart`.
 
 use std::path::{Path, PathBuf};
 
@@ -18,8 +19,11 @@ pub struct Layout {
     /// Linux: `~/.local/bin`. Windows: `<root>\bin`, the folder that gets the PATH entry (command shims and the
     /// copy of the installer).
     pub bin_dir: PathBuf,
-    /// Linux: `~/.config/systemd/user`. Windows: unused.
-    pub unit_dir: PathBuf,
+    /// Linux: `$XDG_CONFIG_HOME/autostart`, where the desktop session starts programs at login (the tray writes
+    /// its own `taco-tray.desktop` there too). Windows: unused (the `Run` key).
+    pub autostart_dir: PathBuf,
+    /// Linux: `$XDG_DATA_HOME/icons`, the icon theme folders (`hicolor/<size>/apps`) of the launchers. Windows: unused.
+    pub icon_dir: PathBuf,
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {
@@ -41,7 +45,8 @@ impl Layout {
             config_dir: env_path("TACO_CONFIG_DIR").unwrap_or_else(|| roaming.join("Taco")),
             shortcut_dir: roaming.join("Microsoft").join("Windows").join("Start Menu").join("Programs"),
             bin_dir: root.map(Path::to_path_buf).unwrap_or_else(|| local.join("Programs").join("Taco")).join("bin"),
-            unit_dir: PathBuf::new(),
+            autostart_dir: PathBuf::new(),
+            icon_dir: PathBuf::new(),
         })
     }
 
@@ -54,7 +59,8 @@ impl Layout {
             config_dir: env_path("TACO_CONFIG_DIR").unwrap_or_else(|| config.join("taco")),
             shortcut_dir: data.join("applications"),
             bin_dir: home.join(".local").join("bin"),
-            unit_dir: config.join("systemd").join("user"),
+            autostart_dir: config.join("autostart"),
+            icon_dir: data.join("icons"),
         })
     }
 

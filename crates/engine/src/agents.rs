@@ -377,6 +377,8 @@ pub fn default_entry(id: &str) -> Option<Entry> {
         args: Vec::new(),
         when_exists: None,
         direct: false,
+        wm_class: None,
+        mime: vec![],
     })
 }
 
@@ -390,7 +392,8 @@ mod tests {
             config_dir: dir.join("config"),
             shortcut_dir: dir.join("applications"),
             bin_dir: dir.join("bin"),
-            unit_dir: dir.join("units"),
+            autostart_dir: dir.join("units"),
+            icon_dir: Default::default(),
         }
     }
 
@@ -408,6 +411,8 @@ mod tests {
             args: vec!["serve".into(), "--quiet".into()],
             when_exists: None,
             direct: false,
+            wm_class: None,
+            mime: vec![],
         };
         (AgentContext::default(), program, entry)
     }

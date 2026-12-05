@@ -135,15 +135,10 @@ step!(editor_closed, |w, _a| {
 // A feed with a node that keeps running: its autostart entry has a name of its own, so the test never touches
 // the real `taco-node` of the machine.
 step!(feed_with_running_node, |w, a| {
-    let entry = format!(
-        "taco-installer-test-{}-{}",
-        std::process::id(),
-        w.tmp.path().file_name().unwrap().to_string_lossy().replace('.', "")
-    );
     let (bytes, args) = long_program();
     let file: &'static str = if cfg!(windows) { "taco-installer-test-node.exe" } else { "taco-installer-test-node" };
-    // On Windows the entry name is the Run value and the image name is what is stopped, so it names the program too.
-    let entry = if cfg!(windows) { "taco-installer-test-node".to_string() } else { entry };
+    // The entry name is the Run value (Windows) or the autostart file (Linux); the program is what is stopped.
+    let entry = "taco-installer-test-node".to_string();
     let mut p = PackageSpec::new("taco-node", &a[0]);
     p.files.push((file, bytes, true));
     p.entries = Some(serde_json::json!([{
@@ -158,8 +153,6 @@ step!(feed_with_running_node, |w, a| {
         s.packages.push(p);
     });
     w.activate = true;
-    // The user's systemd reads units from the real home; the unit name above is unique to this scenario.
-    w.real_home = !cfg!(windows);
 });
 
 step!(feed_replaced_running_node, |w, a| {
@@ -260,7 +253,7 @@ step!(error_contains, |w, a| {
 
 step!(node_runs, |w, a| {
     use taco_installer_engine::process::running_in;
-    // The program may need a moment: the unit or the detached start returns before the process is listed.
+    // The program may need a moment: the detached start returns before the process is listed.
     let dir = w.root().join("packages").join("taco-node");
     let mut found = Vec::new();
     for _ in 0..50 {
@@ -294,49 +287,17 @@ step!(node_stopped, |w, _a| {
     assert!(found.is_empty(), "still running: {found:?}");
 });
 
-#[cfg(not(windows))]
-fn unit_state(w: &InstallerWorld) -> String {
-    let name = w.node_entry.clone().expect("a running-node feed was published first");
-    let out = std::process::Command::new("systemctl")
-        .args(["--user", "is-active", &format!("{name}.service")])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-step!(unit_is, |w, a| {
-    #[cfg(not(windows))]
-    {
-        let mut state = unit_state(w);
-        for _ in 0..50 {
-            if state == a[0] {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            state = unit_state(w);
-        }
-        assert_eq!(state, a[0], "systemctl --user is-active");
-    }
-    #[cfg(windows)]
-    {
-        let _ = (&w, &a);
-        panic!("systemd units are Linux; tag the scenario @linux");
-    }
-});
-
-step!(unit_file_is, |w, a| {
+step!(node_autostart_file_is, |w, a| {
     #[cfg(not(windows))]
     {
         let name = w.node_entry.clone().expect("a running-node feed was published first");
-        let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-            .join(".config/systemd/user")
-            .join(format!("{name}.service"));
+        let path = w.autostart_dir().join(format!("{name}.desktop"));
         assert_eq!(path.is_file(), &a[0] == "exists", "{}", path.display());
     }
     #[cfg(windows)]
     {
         let _ = (&w, &a);
-        panic!("systemd units are Linux; tag the scenario @linux");
+        panic!("autostart files are Linux; tag the scenario @linux");
     }
 });
 
@@ -474,7 +435,7 @@ step!(file_is, |w, a| {
 // ---- Then: system entries ----
 
 fn shortcut_file() -> &'static str {
-    if cfg!(windows) { "Taco.lnk" } else { "taco.desktop" }
+    if cfg!(windows) { "Taco.lnk" } else { "pl.taco.editor.desktop" }
 }
 
 step!(editor_shortcut, |w, a| {
@@ -503,7 +464,7 @@ step!(node_autostart, |w, a| {
     }
     #[cfg(not(windows))]
     {
-        let path = w.unit_dir().join("taco-node.service");
+        let path = w.autostart_dir().join("taco-tray.desktop");
         assert_eq!(path.is_file(), want, "{}", path.display());
     }
 });
@@ -590,7 +551,7 @@ step!(entries_point_to, |w, a| {
     {
         let link = std::fs::read_link(w.bin_dir().join("taco")).expect("the launcher is a link");
         assert!(link.to_string_lossy().contains(&want), "the launcher points to {}", link.display());
-        let desktop = read(&w.shortcut_dir().join("taco.desktop"));
+        let desktop = read(&w.shortcut_dir().join("pl.taco.editor.desktop"));
         assert!(desktop.contains(&want), "the .desktop file says:\n{desktop}");
     }
 });
@@ -605,8 +566,8 @@ step!(node_entry_points_to, |w, a| {
     }
     #[cfg(not(windows))]
     {
-        let unit = read(&w.unit_dir().join("taco-node.service"));
-        assert!(unit.contains(&want) && unit.contains("ExecStart="), "the unit says:\n{unit}");
+        let unit = read(&w.autostart_dir().join("taco-tray.desktop"));
+        assert!(unit.contains(&want) && unit.contains("Exec="), "the autostart file says:\n{unit}");
     }
 });
 
@@ -621,13 +582,28 @@ step!(launcher_gone, |w, a| {
 });
 
 step!(desktop_file_says, |w, a| {
-    let text = read(&w.shortcut_dir().join("taco.desktop"));
+    let text = read(&w.shortcut_dir().join("pl.taco.editor.desktop"));
     assert!(text.contains(&a[0]), "the .desktop file says:\n{text}");
 });
 
-step!(unit_file_says, |w, a| {
-    let text = read(&w.unit_dir().join("taco-node.service"));
-    assert!(text.contains(&a[0]), "the unit says:\n{text}");
+step!(autostart_file_says, |w, a| {
+    let text = read(&w.autostart_dir().join("taco-tray.desktop"));
+    assert!(text.contains(&a[0]), "the autostart file says:\n{text}");
+});
+
+step!(desktop_file_gone, |w, _a| {
+    let path = w.shortcut_dir().join("pl.taco.editor.desktop");
+    assert!(!path.exists(), "{} is still there", path.display());
+});
+
+step!(autostart_file_gone, |w, _a| {
+    let path = w.autostart_dir().join("taco-tray.desktop");
+    assert!(!path.exists(), "{} is still there", path.display());
+});
+
+step!(icon_installed, |w, a| {
+    let path = w.home().join(".local").join("share").join("icons").join(&a[0]);
+    assert_eq!(path.is_file(), &a[1] == "installed", "{}", path.display());
 });
 
 // ---- Then: settings and the config file ----
@@ -719,6 +695,8 @@ step!(older_install_with_kilo, |w, a| {
         args: vec!["acp".into()],
         when_exists: None,
         direct: false,
+        wm_class: None,
+        mime: vec![],
     };
     let mut state = State { format: 1, ..Default::default() };
     state.packages.insert(
@@ -1078,14 +1056,15 @@ pub fn collection() -> Collection<InstallerWorld> {
         (format!(r#"^the launcher {Q} prints {Q}$"#), launcher_prints),
         (format!(r#"^the launcher {Q} is gone$"#), launcher_gone),
         (format!(r#"^the desktop file says {Q}$"#), desktop_file_says),
-        (format!(r#"^the unit file says {Q}$"#), unit_file_says),
+        (format!(r#"^the autostart file says {Q}$"#), autostart_file_says),
+        (r#"^the desktop file is gone$"#.into(), desktop_file_gone),
+        (r#"^the autostart file is gone$"#.into(), autostart_file_gone),
+        (format!(r#"^the icon {Q} is (installed|not installed)$"#), icon_installed),
         (r#"^the settings file (still exists|is gone)$"#.into(), settings_file),
         (r#"^the install folder holds no packages and no state$"#.into(), root_is_gone),
         (r#"^the node runs from the installed version$"#.into(), node_runs),
         (format!(r#"^the node runs from version {Q}$"#), node_runs),
-        (r#"^the node does not run$"#.into(), node_stopped),
-        (r#"^the node unit is (active|inactive)$"#.into(), unit_is),
-        (r#"^the node unit file (exists|does not exist)$"#.into(), unit_file_is),
+        (r#"^the node autostart file (exists|does not exist)$"#.into(), node_autostart_file_is),
         (format!(r#"^the installer package is installed at version {Q}$"#), installer_pkg_at),
         (r#"^the installer package is not installed$"#.into(), installer_pkg_absent),
         (r#"^the install folder is removed within a few seconds$"#.into(), root_removed),

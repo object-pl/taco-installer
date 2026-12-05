@@ -24,11 +24,9 @@ pub struct InstallerWorld {
     pub last: Option<Output>,
     /// Programs a step started (a running editor); they end with the scenario.
     pub children: Vec<Child>,
-    /// Let the installer start and stop programs and run `systemctl --user`.
+    /// Let the installer start and stop programs.
     pub activate: bool,
-    /// Use the real home of the user for the systemd units, which the user's systemd reads.
-    pub real_home: bool,
-    /// The name of the autostart entry of a long-running test node (a systemd unit or a Run value).
+    /// The name of the autostart entry of a long-running test node (an autostart file or a Run value).
     pub node_entry: Option<String>,
     /// Extra environment for the next commands.
     pub env: Vec<(String, String)>,
@@ -54,7 +52,6 @@ impl World for InstallerWorld {
             last: None,
             children: Vec::new(),
             activate: false,
-            real_home: false,
             node_entry: None,
             env: Vec::new(),
         };
@@ -73,14 +70,15 @@ impl Drop for InstallerWorld {
         if let Some(name) = &self.node_entry {
             #[cfg(not(windows))]
             {
-                let _ =
-                    Command::new("systemctl").args(["--user", "disable", "--now", &format!("{name}.service")]).output();
-                if let Some(home) = std::env::var_os("HOME") {
-                    let _ = std::fs::remove_file(
-                        PathBuf::from(home).join(".config/systemd/user").join(format!("{name}.service")),
-                    );
+                // The stand-in node of the scenario, if the installer started one that is still running.
+                let _ = name;
+                let pids: Vec<String> = taco_installer_engine::process::running_in(&self.root().join("packages"))
+                    .iter()
+                    .map(|r| r.pid.to_string())
+                    .collect();
+                if !pids.is_empty() {
+                    let _ = Command::new("kill").arg("-KILL").args(&pids).output();
                 }
-                let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).output();
             }
             #[cfg(windows)]
             {
@@ -133,8 +131,8 @@ impl InstallerWorld {
         self.home().join(".local").join("bin")
     }
 
-    pub fn unit_dir(&self) -> PathBuf {
-        self.home().join(".config").join("systemd").join("user")
+    pub fn autostart_dir(&self) -> PathBuf {
+        self.home().join(".config").join("autostart")
     }
 
     pub fn package_dir(&self, id: &str, version: &str) -> PathBuf {
@@ -240,7 +238,7 @@ impl InstallerWorld {
         }
         if cfg!(windows) {
             cmd.env("LOCALAPPDATA", self.tmp.path().join("local")).env("APPDATA", self.tmp.path().join("roaming"));
-        } else if !self.real_home {
+        } else {
             cmd.env("HOME", self.home()).env_remove("XDG_DATA_HOME").env_remove("XDG_CONFIG_HOME");
         }
         for (k, v) in &self.env {
