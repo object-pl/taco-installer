@@ -24,6 +24,7 @@ impl Env {
             shortcut_dir: p.join("applications"),
             bin_dir: p.join("bin"),
             autostart_dir: p.join("units"),
+            unit_dir: p.join("systemd"),
             icon_dir: p.join("icons"),
         };
         Env { _dir: dir, server: FeedServer::start(), key: TestKey::new(1), layout }

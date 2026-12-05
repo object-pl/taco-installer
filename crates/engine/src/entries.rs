@@ -19,6 +19,51 @@ use crate::feed::{Entry, EntryKind};
 use crate::paths::Layout;
 use crate::state::Applied;
 
+/// How the node of a Linux machine starts again after a login or a boot (`--node-service`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NodeService {
+    /// `Autostart` in a desktop session, `Systemd` on a machine without one (see `resolve`).
+    #[default]
+    Auto,
+    /// A systemd user unit that runs `taco-node` without a window or a tray.
+    Systemd,
+    /// The tray, started by the desktop session through `~/.config/autostart`.
+    Autostart,
+    /// Nothing starts the node by itself.
+    None,
+}
+
+impl NodeService {
+    pub const NAMES: &'static str = "auto, systemd, autostart, none";
+
+    pub fn parse(text: &str) -> Option<NodeService> {
+        match text {
+            "auto" => Some(NodeService::Auto),
+            "systemd" => Some(NodeService::Systemd),
+            "autostart" => Some(NodeService::Autostart),
+            "none" => Some(NodeService::None),
+            _ => None,
+        }
+    }
+
+    /// `Auto` becomes a choice from the environment of this run; the other values stay.
+    pub fn resolve(self) -> NodeService {
+        self.resolve_with(&|name| std::env::var(name).ok())
+    }
+
+    /// A session without `WAYLAND_DISPLAY`, without `DISPLAY` and with a `XDG_SESSION_TYPE` that is neither `wayland`
+    /// nor `x11` (an ssh login, a console, a container) has no desktop that reads `~/.config/autostart`.
+    pub fn resolve_with(self, env: &dyn Fn(&str) -> Option<String>) -> NodeService {
+        if self != NodeService::Auto {
+            return self;
+        }
+        let set = |name: &str| env(name).is_some_and(|v| !v.is_empty());
+        let session = env("XDG_SESSION_TYPE").unwrap_or_default();
+        let graphical = set("WAYLAND_DISPLAY") || set("DISPLAY") || matches!(session.as_str(), "wayland" | "x11");
+        if graphical { NodeService::Autostart } else { NodeService::Systemd }
+    }
+}
+
 /// What the entries need from the surroundings.
 pub struct Context<'a> {
     pub layout: &'a Layout,
@@ -28,6 +73,8 @@ pub struct Context<'a> {
     pub warn: &'a dyn Fn(&str),
     /// Where the installed packages are and what was chosen for the agents (the `agent` entries need it).
     pub agents: &'a AgentContext,
+    /// Linux: what starts the node at login or boot. `Auto` is taken as `Autostart` where nothing has resolved it.
+    pub node_service: NodeService,
 }
 
 /// The application id of the editor window on Linux (the Wayland `app_id`, the X11 window class). The editor sets it
@@ -312,6 +359,54 @@ mod platform {
         text
     }
 
+    /// What a systemd unit runs for an autostart entry: the node of the package without its tray (the program next to
+    /// `taco-tray`, run on the group of this device), the condition that the group exists, and the arguments. An entry
+    /// of another program is run as it is.
+    pub(super) fn headless(layout: &Layout, e: &Entry, exe: &Path) -> (PathBuf, Vec<String>, Option<String>) {
+        let tray = exe.file_stem().is_some_and(|s| s == "taco-tray");
+        let node = exe.with_file_name("taco-node");
+        if tray && node.is_file() {
+            let dir = expand(layout, "{config}/node");
+            let args = vec!["run".to_owned(), "--group-dir".to_owned(), dir.clone()];
+            (node, args, Some(format!("{dir}/group.state")))
+        } else {
+            (exe.to_path_buf(), expanded_args(layout, &e.args), e.when_exists.as_ref().map(|p| expand(layout, p)))
+        }
+    }
+
+    /// The name of the unit of an autostart entry: the node for the tray, else the program of the entry.
+    pub(super) fn unit_name(e: &Entry) -> String {
+        let stem = Path::new(&e.exe).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let stem = if stem == "taco-tray" || stem.is_empty() { "taco-node".to_owned() } else { stem };
+        format!("{stem}.service")
+    }
+
+    pub(super) fn unit_text(e: &Entry, program: &Path, args: &[String], condition: Option<&str>) -> String {
+        let title = e.title.clone().unwrap_or_else(|| e.name.clone());
+        let condition = condition.map(|p| format!("ConditionPathExists={p}\n")).unwrap_or_default();
+        format!(
+            "[Unit]\nDescription={title}\n{condition}\n[Service]\nExecStart={}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n",
+            command_line(program, args)
+        )
+    }
+
+    /// A user unit runs from login to logout unless the account lingers; says how to keep it running from boot.
+    fn linger_hint(ctx: &Context) {
+        let user = std::env::var("USER").unwrap_or_default();
+        let lingers = Command::new("loginctl")
+            .args(["show-user", &user, "-p", "Linger"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "Linger=yes");
+        if !lingers {
+            (ctx.warn)(
+                "the node runs as a systemd user service; it starts at login. To start it at boot and keep it \
+                 running after the last logout, run: loginctl enable-linger $USER",
+            );
+        }
+    }
+
     pub fn apply_one(ctx: &Context, e: &Entry, pkg_dir: &Path, exe: &Path, out: &mut Vec<Applied>) -> Result<()> {
         let layout = ctx.layout;
         let applied = |kind: &str, path: &Path| Applied {
@@ -351,6 +446,24 @@ mod platform {
                 write_atomic(&path, desktop_text(e, exe, &expanded_args(layout, &e.args), icon.as_deref()))?;
                 out.push(applied("file", &path));
                 refresh_desktop_database(ctx);
+            }
+            // Never both: a machine has the autostart file of the desktop or the unit of the headless node.
+            EntryKind::Autostart if ctx.node_service == NodeService::None => {}
+            EntryKind::Autostart if ctx.node_service == NodeService::Systemd => {
+                let (node, args, condition) = headless(layout, e, exe);
+                let unit = unit_name(e);
+                let path = layout.unit_dir.join(&unit);
+                write_atomic(&path, unit_text(e, &node, &args, condition.as_deref()))?;
+                if ctx.activate {
+                    systemctl(ctx, &["daemon-reload"]);
+                    systemctl(ctx, &["enable", &unit]);
+                    linger_hint(ctx);
+                }
+                out.push(Applied {
+                    kind: "file".into(),
+                    location: path.to_string_lossy().into_owned(),
+                    unit: Some(unit),
+                });
             }
             EntryKind::Autostart => {
                 // The file the tray's own menu writes when it switches the start at login on.
@@ -438,7 +551,19 @@ mod platform {
             .status();
     }
 
+    /// The unit of the entry when the node runs as a service on this machine, else nothing.
+    fn service(ctx: &Context, e: &Entry) -> Option<String> {
+        (ctx.node_service == NodeService::Systemd).then(|| unit_name(e))
+    }
+
     pub fn stop(ctx: &Context, e: &Entry) {
+        if ctx.node_service == NodeService::None {
+            return;
+        }
+        if let Some(unit) = service(ctx, e) {
+            systemctl(ctx, &["stop", &unit]);
+            return;
+        }
         let pids = running(ctx, e);
         if pids.is_empty() {
             return;
@@ -456,6 +581,13 @@ mod platform {
     }
 
     pub fn restart(ctx: &Context, e: &Entry, exe: &Path) {
+        if ctx.node_service == NodeService::None {
+            return;
+        }
+        if let Some(unit) = service(ctx, e) {
+            systemctl(ctx, &["restart", &unit]);
+            return;
+        }
         stop(ctx, e);
         // A program of its own process group outlives this one and its terminal's hang-up. It starts in the install
         // folder, which stays when a version folder goes.
@@ -1021,6 +1153,7 @@ mod tests {
             shortcut_dir: dir.path().join("applications"),
             bin_dir: dir.path().join("bin"),
             autostart_dir: dir.path().join("autostart"),
+            unit_dir: dir.path().join("systemd"),
             icon_dir: dir.path().join("icons"),
         };
         let pkg = dir.path().join("pkg");
@@ -1032,7 +1165,13 @@ mod tests {
         fs::write(pkg.join("taco-tray"), b"x").unwrap();
         let warn = |_: &str| {};
         let agents = AgentContext::default();
-        let ctx = Context { layout: &layout, activate: false, warn: &warn, agents: &agents };
+        let ctx = Context {
+            layout: &layout,
+            activate: false,
+            warn: &warn,
+            agents: &agents,
+            node_service: NodeService::Autostart,
+        };
         let mut entries = default_entries("taco-editor");
         entries.extend(default_entries("taco-node"));
         let applied = apply(&ctx, &pkg, &entries).unwrap();
@@ -1083,6 +1222,84 @@ mod tests {
         assert!(layout.icon_dir.join("hicolor").exists(), "the theme folder stays");
     }
 
+    #[test]
+    fn the_node_service_follows_the_session() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned())
+        };
+        let auto = NodeService::Auto;
+        assert_eq!(auto.resolve_with(&env(&[])), NodeService::Systemd, "ssh or console");
+        assert_eq!(auto.resolve_with(&env(&[("XDG_SESSION_TYPE", "tty")])), NodeService::Systemd);
+        assert_eq!(auto.resolve_with(&env(&[("WAYLAND_DISPLAY", "")])), NodeService::Systemd, "empty is unset");
+        assert_eq!(auto.resolve_with(&env(&[("WAYLAND_DISPLAY", "wayland-0")])), NodeService::Autostart);
+        assert_eq!(auto.resolve_with(&env(&[("DISPLAY", ":0")])), NodeService::Autostart);
+        assert_eq!(auto.resolve_with(&env(&[("XDG_SESSION_TYPE", "wayland")])), NodeService::Autostart);
+        assert_eq!(auto.resolve_with(&env(&[("XDG_SESSION_TYPE", "x11")])), NodeService::Autostart);
+        for chosen in [NodeService::Systemd, NodeService::Autostart, NodeService::None] {
+            assert_eq!(chosen.resolve_with(&env(&[("DISPLAY", ":0")])), chosen, "a choice is not overridden");
+        }
+        assert_eq!(NodeService::parse("systemd"), Some(NodeService::Systemd));
+        assert_eq!(NodeService::parse("none"), Some(NodeService::None));
+        assert_eq!(NodeService::parse("x"), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_node_service_has_a_unit_or_an_autostart_file_never_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            root: dir.path().join("root"),
+            config_dir: dir.path().join("config"),
+            shortcut_dir: dir.path().join("applications"),
+            bin_dir: dir.path().join("bin"),
+            autostart_dir: dir.path().join("autostart"),
+            unit_dir: dir.path().join("systemd"),
+            icon_dir: dir.path().join("icons"),
+        };
+        let pkg = dir.path().join("pkg");
+        fs::create_dir_all(&pkg).unwrap();
+        for name in ["taco-node", "taco-tray"] {
+            fs::write(pkg.join(name), b"x").unwrap();
+        }
+        let warn = |_: &str| {};
+        let agents = AgentContext::default();
+        let entries = default_entries("taco-node");
+        let run = |mode| {
+            let ctx = Context { layout: &layout, activate: false, warn: &warn, agents: &agents, node_service: mode };
+            apply(&ctx, &pkg, &entries).unwrap()
+        };
+        let unit = layout.unit_dir.join("taco-node.service");
+        let desktop = layout.autostart_dir.join("taco-tray.desktop");
+
+        let applied = run(NodeService::Systemd);
+        assert!(unit.is_file() && !desktop.exists());
+        let record = applied.iter().find(|a| a.location == unit.to_string_lossy()).expect("recorded");
+        assert_eq!(record.unit.as_deref(), Some("taco-node.service"));
+        let text = fs::read_to_string(&unit).unwrap();
+        let node = pkg.join("taco-node");
+        let group = layout.config_dir.join("node");
+        for line in [
+            format!("ExecStart={} run --group-dir {}\n", node.display(), group.display()),
+            format!("ConditionPathExists={}/group.state\n", group.display()),
+            "Restart=on-failure\n".to_owned(),
+            "WantedBy=default.target\n".to_owned(),
+        ] {
+            assert!(text.contains(&line), "{line:?} is missing from\n{text}");
+        }
+
+        let applied_desktop = run(NodeService::Autostart);
+        assert!(desktop.is_file(), "the autostart file is written by the autostart mode");
+        assert!(applied_desktop.iter().all(|a| a.unit.is_none()));
+
+        let ctx =
+            Context { layout: &layout, activate: false, warn: &warn, agents: &agents, node_service: NodeService::None };
+        fs::remove_file(&desktop).unwrap();
+        fs::remove_file(&unit).unwrap();
+        let none = apply(&ctx, &pkg, &entries).unwrap();
+        assert!(!unit.exists() && !desktop.exists(), "none writes neither");
+        assert!(none.iter().all(|a| a.kind == "link"), "only the `taco-node` command is left");
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn exec_arguments_are_quoted_for_the_desktop_file() {
@@ -1102,6 +1319,7 @@ mod tests {
             shortcut_dir: dir.path().join("applications"),
             bin_dir: dir.path().join("bin"),
             autostart_dir: dir.path().join("autostart"),
+            unit_dir: dir.path().join("systemd"),
             icon_dir: Default::default(),
         };
         fs::create_dir_all(&layout.bin_dir).unwrap();
@@ -1111,7 +1329,13 @@ mod tests {
         fs::write(pkg.join("taco"), b"x").unwrap();
         let warn = |_: &str| {};
         let agents = AgentContext::default();
-        let ctx = Context { layout: &layout, activate: false, warn: &warn, agents: &agents };
+        let ctx = Context {
+            layout: &layout,
+            activate: false,
+            warn: &warn,
+            agents: &agents,
+            node_service: NodeService::Autostart,
+        };
         let entries = vec![Entry {
             kind: EntryKind::Launcher,
             name: "taco".into(),

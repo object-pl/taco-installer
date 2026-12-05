@@ -164,7 +164,7 @@ belong to the release of their version.
   `when_exists`, a path that has to exist for the program to start; `{config}` in them is the settings folder
   of Taco). Without it the installer uses built-in defaults for `taco-editor`, `taco-node` and `taco-installer`;
   on Linux the node's default autostart program is `taco-tray`, as on Windows, with the file `taco-tray.desktop`
-  in `$XDG_CONFIG_HOME/autostart`. A Linux shortcut may also carry `wm_class` (`StartupWMClass`) and `mime` (`MimeType`).
+  in `$XDG_CONFIG_HOME/autostart`. Where the machine has no graphical session (no `WAYLAND_DISPLAY` and no `DISPLAY`, and an `XDG_SESSION_TYPE` that is neither `wayland` nor `x11`) the same entry becomes a systemd user unit `taco-node.service` in `$XDG_CONFIG_HOME/systemd/user` that runs `taco-node run` on the group of the device; `--node-service systemd|autostart|none` overrides the choice, and a machine never has both. A Linux shortcut may also carry `wm_class` (`StartupWMClass`) and `mime` (`MimeType`).
   An archive holds its files at the top level (a leading `./` folder entry is ignored): `.zip` on
   Windows, `.tar.zst` on Linux. A target may also carry `unpacked`, the size of the
   unpacked files in bytes, which the window shows as the disk size.

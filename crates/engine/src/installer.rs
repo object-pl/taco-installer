@@ -17,7 +17,7 @@ use crate::agents::{self, AgentContext, TacoChoice};
 use crate::archive::{self, Format};
 use crate::config::InstallConfig;
 use crate::download::Http;
-use crate::entries::{self, Context};
+use crate::entries::{self, Context, NodeService};
 use crate::error::{Error, IoContext, Result};
 use crate::feed::{self, Feed, Package, host_triple};
 use crate::keys::trusted_keys;
@@ -57,6 +57,8 @@ pub struct Options {
     pub taco_agent: Option<agents::TacoSetup>,
     /// The adb program for the Android app; without it the installer looks for one (see `android::find_adb`).
     pub adb: Option<PathBuf>,
+    /// Linux: what starts the node at login or boot (see `NodeService`). Windows has the `Run` key only.
+    pub node_service: NodeService,
 }
 
 impl Default for Options {
@@ -73,6 +75,7 @@ impl Default for Options {
             cancel: None,
             taco_agent: None,
             adb: None,
+            node_service: NodeService::Auto,
         }
     }
 }
@@ -318,7 +321,13 @@ impl Installer {
     }
 
     fn ctx_with<'a>(&'a self, warn: &'a dyn Fn(&str), agents: &'a AgentContext) -> Context<'a> {
-        Context { layout: &self.layout, activate: self.opts.activate, warn, agents }
+        Context {
+            layout: &self.layout,
+            activate: self.opts.activate,
+            warn,
+            agents,
+            node_service: self.opts.node_service.resolve(),
+        }
     }
 
     /// What the agent entries need to know about `state`: where the packages are, and the choice for Taco's agent.

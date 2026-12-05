@@ -93,6 +93,7 @@ mod tests {
             shortcut_dir: dir.path().join("apps"),
             bin_dir: dir.path().join("bin"),
             autostart_dir: dir.path().join("units"),
+            unit_dir: dir.path().join("systemd"),
             icon_dir: Default::default(),
         };
         assert_eq!(Settings::load(&layout), Settings::default());
