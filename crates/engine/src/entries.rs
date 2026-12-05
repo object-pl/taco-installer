@@ -78,7 +78,7 @@ pub fn default_entries(id: &str) -> Vec<Entry> {
         ("taco-installer", false) => vec![entry(EntryKind::Launcher, "taco-installer", "taco-installer", None), {
             let mut shortcut =
                 entry(EntryKind::Shortcut, "taco-installer", "taco-installer-window", Some("Taco Installer"));
-            shortcut.wm_class = Some("taco-installer-window".into());
+            shortcut.wm_class = Some("taco-installer".into());
             shortcut
         }],
         ("rust-analyzer", true) => {
