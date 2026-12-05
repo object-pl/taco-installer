@@ -457,8 +457,6 @@ mod platform {
 
     pub fn restart(ctx: &Context, e: &Entry, exe: &Path) {
         stop(ctx, e);
-        // From the path that an update does not change, so that the firewall's approval of it stays.
-        let exe = &start_path(ctx.layout, exe);
         // A program of its own process group outlives this one and its terminal's hang-up. It starts in the install
         // folder, which stays when a version folder goes.
         let start_in = if ctx.layout.root.is_dir() { ctx.layout.root.clone() } else { PathBuf::from("/") };
