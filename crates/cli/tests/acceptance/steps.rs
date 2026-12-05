@@ -251,38 +251,55 @@ step!(error_contains, |w, a| {
     assert!(l.stderr.contains(&a[0]), "stderr lacks {:?}:\n{}\nstdout:\n{}", &a[0], l.stderr, l.stdout);
 });
 
+/// Where a running node can be found: the version folders of the package and, on Windows, the stable folder
+/// that the autostart program is started from.
+fn node_dirs(w: &InstallerWorld) -> Vec<std::path::PathBuf> {
+    let mut dirs = vec![w.root().join("packages").join("taco-node")];
+    if cfg!(windows) {
+        dirs.push(w.root().join("stable"));
+    }
+    dirs
+}
+
+fn node_processes(w: &InstallerWorld) -> Vec<taco_installer_engine::process::Running> {
+    node_dirs(w).iter().flat_map(|d| taco_installer_engine::process::running_in(d)).collect()
+}
+
 step!(node_runs, |w, a| {
-    use taco_installer_engine::process::running_in;
     // The program may need a moment: the detached start returns before the process is listed.
-    let dir = w.root().join("packages").join("taco-node");
     let mut found = Vec::new();
     for _ in 0..50 {
-        found = running_in(&dir);
+        found = node_processes(w);
         if !found.is_empty() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    assert!(!found.is_empty(), "no program runs from {}", dir.display());
+    assert!(!found.is_empty(), "no program runs from {:?}", node_dirs(w));
     if let Some(v) = a.0.first() {
         let want = format!("taco-node{}{v}", std::path::MAIN_SEPARATOR);
-        assert!(
-            found.iter().all(|r| r.exe.to_string_lossy().contains(&want)),
-            "running: {found:?}, wanted version {v}"
-        );
+        let from_version = |r: &taco_installer_engine::process::Running| {
+            if r.exe.to_string_lossy().contains(&want) {
+                return true;
+            }
+            // On Windows the program runs from the stable folder: it has to be the file of that version.
+            let theirs = w.root().join("packages").join("taco-node").join(v).join(r.exe.file_name().unwrap());
+            cfg!(windows)
+                && r.exe.starts_with(w.root().join("stable"))
+                && std::fs::read(&r.exe).ok() == std::fs::read(theirs).ok()
+        };
+        assert!(found.iter().all(from_version), "running: {found:?}, wanted version {v}");
     }
 });
 
 step!(node_stopped, |w, _a| {
-    use taco_installer_engine::process::running_in;
-    let dir = w.root().join("packages").join("taco-node");
-    let mut found = running_in(&dir);
+    let mut found = node_processes(w);
     for _ in 0..50 {
         if found.is_empty() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
-        found = running_in(&dir);
+        found = node_processes(w);
     }
     assert!(found.is_empty(), "still running: {found:?}");
 });
@@ -560,14 +577,56 @@ step!(node_entry_points_to, |w, a| {
     let want = format!("taco-node{}{}", std::path::MAIN_SEPARATOR, &a[0]);
     #[cfg(windows)]
     {
+        // The Run value names a program in the stable folder, the same path for every version, and the file
+        // there is the one of this version.
         let text = registry_text(RUN_KEY, "TacoNode").expect("the Run key value");
-        assert!(text.contains(&want), "the Run key says {text}");
-        let _ = &w;
+        let stable = w.root().join("stable");
+        let lower = text.to_lowercase();
+        let start = lower
+            .find(&stable.to_string_lossy().to_lowercase())
+            .unwrap_or_else(|| panic!("the Run key does not start the program from {}: {text}", stable.display()));
+        let end = lower[start..].find(".exe").expect("the Run value names an .exe") + start + 4;
+        let program = std::path::PathBuf::from(&text[start..end]);
+        let theirs = w.root().join("packages").join("taco-node").join(&a[0]).join(program.file_name().unwrap());
+        assert_eq!(
+            std::fs::read(&program).unwrap_or_else(|e| panic!("{}: {e}", program.display())),
+            std::fs::read(&theirs).unwrap_or_else(|e| panic!("{}: {e}", theirs.display())),
+            "the stable program is not the file of version {}",
+            &a[0]
+        );
+        assert!(!text.contains(&want), "the Run key still names the version folder: {text}");
     }
     #[cfg(not(windows))]
     {
         let unit = read(&w.autostart_dir().join("taco-tray.desktop"));
         assert!(unit.contains(&want) && unit.contains("Exec="), "the autostart file says:\n{unit}");
+    }
+});
+
+step!(run_value_remembered, |w, _a| {
+    #[cfg(windows)]
+    {
+        let text = registry_text(RUN_KEY, "TacoNode").expect("the Run key value");
+        std::fs::write(w.tmp.path().join("run-value.txt"), text).unwrap();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = &w;
+        panic!("the Run key is Windows; tag the scenario @windows");
+    }
+});
+
+step!(run_value_unchanged, |w, _a| {
+    #[cfg(windows)]
+    {
+        let before = std::fs::read_to_string(w.tmp.path().join("run-value.txt")).expect("the value was remembered");
+        let now = registry_text(RUN_KEY, "TacoNode").expect("the Run key value");
+        assert_eq!(now, before, "the program the node starts at login changed with the update");
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = &w;
+        panic!("the Run key is Windows; tag the scenario @windows");
     }
 });
 
@@ -596,6 +655,29 @@ step!(desktop_file_gone, |w, _a| {
     assert!(!path.exists(), "{} is still there", path.display());
 });
 
+step!(node_service_is, |w, a| {
+    w.node_service = a[0].to_string();
+});
+
+fn node_unit_path(w: &InstallerWorld) -> std::path::PathBuf {
+    w.home().join(".config").join("systemd").join("user").join("taco-node.service")
+}
+
+step!(node_unit_exists, |w, a| {
+    let path = node_unit_path(w);
+    assert_eq!(path.is_file(), &a[0] == "exists", "{}", path.display());
+});
+
+step!(node_unit_says, |w, a| {
+    let text = read(&node_unit_path(w));
+    assert!(text.contains(&a[0]), "the unit says:\n{text}");
+});
+
+step!(tray_autostart_file_exists, |w, a| {
+    let path = w.autostart_dir().join("taco-tray.desktop");
+    assert_eq!(path.is_file(), &a[0] == "exists", "{}", path.display());
+});
+
 step!(autostart_file_gone, |w, _a| {
     let path = w.autostart_dir().join("taco-tray.desktop");
     assert!(!path.exists(), "{} is still there", path.display());
@@ -616,6 +698,10 @@ step!(settings_file, |w, a| {
 step!(root_is_gone, |w, _a| {
     assert!(!w.root().join("state.json").exists());
     assert!(!w.root().join("packages").exists());
+});
+
+step!(stable_folder_gone, |w, _a| {
+    assert!(!w.root().join("stable").exists(), "{} is still there", w.root().join("stable").display());
 });
 
 step!(config_lists, |w, a| {
@@ -1003,6 +1089,7 @@ pub fn collection() -> Collection<InstallerWorld> {
         (format!(r#"^the feed offers the installer at version {Q}$"#), feed_with_installer),
         (r#"^the window program records how it is started$"#.into(), marker_set),
         (r#"^the editor shortcut is deleted$"#.into(), delete_editor_shortcut),
+        (r#"^the Run value of the node is remembered$"#.into(), run_value_remembered),
         (r#"^a clean machine$"#.into(), clean_machine),
         (
             format!(r#"^an older installer left agent-kilo at version {Q} and node-runtime at version {Q} installed$"#),
@@ -1019,6 +1106,7 @@ pub fn collection() -> Collection<InstallerWorld> {
         (format!(r#"^the device {Q} has the app {Q} signed by {Q}$"#), device_has_app),
         (r#"^adb is not installed$"#.into(), no_adb),
         (format!(r#"^the environment variable {Q} is set to {Q}$"#), env_is_set),
+        (format!(r#"^the node service is {Q}$"#), node_service_is),
     ];
     for (pattern, run) in actions {
         c = c.given(None, re(&pattern), run).when(None, re(&pattern), run);
@@ -1053,12 +1141,17 @@ pub fn collection() -> Collection<InstallerWorld> {
         (r#"^the uninstall entry (exists|does not exist)$"#.into(), uninstall_entry),
         (format!(r#"^the editor entries point to version {Q}$"#), entries_point_to),
         (format!(r#"^the node entries point to version {Q}$"#), node_entry_points_to),
+        (r#"^the Run value of the node is unchanged$"#.into(), run_value_unchanged),
+        (r#"^the stable folder is gone$"#.into(), stable_folder_gone),
         (format!(r#"^the launcher {Q} prints {Q}$"#), launcher_prints),
         (format!(r#"^the launcher {Q} is gone$"#), launcher_gone),
         (format!(r#"^the desktop file says {Q}$"#), desktop_file_says),
         (format!(r#"^the autostart file says {Q}$"#), autostart_file_says),
         (r#"^the desktop file is gone$"#.into(), desktop_file_gone),
         (r#"^the autostart file is gone$"#.into(), autostart_file_gone),
+        (r#"^the node unit (exists|does not exist)$"#.into(), node_unit_exists),
+        (format!(r#"^the node unit says {Q}$"#), node_unit_says),
+        (r#"^the tray autostart file (exists|does not exist)$"#.into(), tray_autostart_file_exists),
         (format!(r#"^the icon {Q} is (installed|not installed)$"#), icon_installed),
         (r#"^the settings file (still exists|is gone)$"#.into(), settings_file),
         (r#"^the install folder holds no packages and no state$"#.into(), root_is_gone),

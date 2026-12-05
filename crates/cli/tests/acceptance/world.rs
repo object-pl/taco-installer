@@ -30,6 +30,9 @@ pub struct InstallerWorld {
     pub node_entry: Option<String>,
     /// Extra environment for the next commands.
     pub env: Vec<(String, String)>,
+    /// Linux: the value of `--node-service` for the next commands. The scenarios of the autostart file run with
+    /// `autostart` whatever session the tests run in; `auto` lets the session variables decide.
+    pub node_service: String,
 }
 
 impl std::fmt::Debug for InstallerWorld {
@@ -54,6 +57,7 @@ impl World for InstallerWorld {
             activate: false,
             node_entry: None,
             env: Vec::new(),
+            node_service: "autostart".into(),
         };
         #[cfg(windows)]
         world.clear_registry();
@@ -239,7 +243,15 @@ impl InstallerWorld {
         if cfg!(windows) {
             cmd.env("LOCALAPPDATA", self.tmp.path().join("local")).env("APPDATA", self.tmp.path().join("roaming"));
         } else {
-            cmd.env("HOME", self.home()).env_remove("XDG_DATA_HOME").env_remove("XDG_CONFIG_HOME");
+            // The session of the tests is a console (no display) unless a scenario says otherwise.
+            cmd.arg("--node-service")
+                .arg(&self.node_service)
+                .env("HOME", self.home())
+                .env_remove("XDG_DATA_HOME")
+                .env_remove("XDG_CONFIG_HOME")
+                .env_remove("WAYLAND_DISPLAY")
+                .env_remove("DISPLAY")
+                .env("XDG_SESSION_TYPE", "tty");
         }
         for (k, v) in &self.env {
             cmd.env(k, v);

@@ -22,6 +22,9 @@ pub struct Layout {
     /// Linux: `$XDG_CONFIG_HOME/autostart`, where the desktop session starts programs at login (the tray writes
     /// its own `taco-tray.desktop` there too). Windows: unused (the `Run` key).
     pub autostart_dir: PathBuf,
+    /// Linux: `$XDG_CONFIG_HOME/systemd/user`, where the node service of a machine without a graphical session goes.
+    /// Windows: unused.
+    pub unit_dir: PathBuf,
     /// Linux: `$XDG_DATA_HOME/icons`, the icon theme folders (`hicolor/<size>/apps`) of the launchers. Windows: unused.
     pub icon_dir: PathBuf,
 }
@@ -46,6 +49,7 @@ impl Layout {
             shortcut_dir: roaming.join("Microsoft").join("Windows").join("Start Menu").join("Programs"),
             bin_dir: root.map(Path::to_path_buf).unwrap_or_else(|| local.join("Programs").join("Taco")).join("bin"),
             autostart_dir: PathBuf::new(),
+            unit_dir: PathBuf::new(),
             icon_dir: PathBuf::new(),
         })
     }
@@ -60,6 +64,7 @@ impl Layout {
             shortcut_dir: data.join("applications"),
             bin_dir: home.join(".local").join("bin"),
             autostart_dir: config.join("autostart"),
+            unit_dir: config.join("systemd").join("user"),
             icon_dir: data.join("icons"),
         })
     }
@@ -82,6 +87,14 @@ impl Layout {
 
     pub fn cache_dir(&self) -> PathBuf {
         self.root.join("cache")
+    }
+
+    /// Windows: the programs that start at login, each at one path for good (`<root>\stable\taco-tray.exe`). The
+    /// firewall's approval of a program belongs to its path, and a package version has a path of its own, so a
+    /// program that runs from here keeps its approval through updates. Each is a hard link (or a copy) of the
+    /// current version's file.
+    pub fn stable_dir(&self) -> PathBuf {
+        self.root.join("stable")
     }
 
     /// The folder of the installer's own copy (the program that the uninstall entry starts).

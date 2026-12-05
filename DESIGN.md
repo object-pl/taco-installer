@@ -164,7 +164,7 @@ belong to the release of their version.
   `when_exists`, a path that has to exist for the program to start; `{config}` in them is the settings folder
   of Taco). Without it the installer uses built-in defaults for `taco-editor`, `taco-node` and `taco-installer`;
   on Linux the node's default autostart program is `taco-tray`, as on Windows, with the file `taco-tray.desktop`
-  in `$XDG_CONFIG_HOME/autostart`. A Linux shortcut may also carry `wm_class` (`StartupWMClass`) and `mime` (`MimeType`).
+  in `$XDG_CONFIG_HOME/autostart`. Where the machine has no graphical session (no `WAYLAND_DISPLAY` and no `DISPLAY`, and an `XDG_SESSION_TYPE` that is neither `wayland` nor `x11`) the same entry becomes a systemd user unit `taco-node.service` in `$XDG_CONFIG_HOME/systemd/user` that runs `taco-node run` on the group of the device; `--node-service systemd|autostart|none` overrides the choice, and a machine never has both. A Linux shortcut may also carry `wm_class` (`StartupWMClass`) and `mime` (`MimeType`).
   An archive holds its files at the top level (a leading `./` folder entry is ignored): `.zip` on
   Windows, `.tar.zst` on Linux. A target may also carry `unpacked`, the size of the
   unpacked files in bytes, which the window shows as the disk size.
@@ -183,6 +183,13 @@ belong to the release of their version.
   features" (`HKCU\...\Uninstall\Taco`), a folder on the `PATH`, the `[agents]` entries of `machine.toml`.
   The `PATH` entry on Windows is `<root>\bin` in the `Path` value of `HKCU\Environment`; each `launcher` entry
   is a `.cmd` shim in that folder, and the folder leaves the `Path` with its last shim.
+- On Windows a program that starts at login (the tray of the node) is started from `<root>\stable\<name>.exe`, a hard
+  link (or a copy) of the current version's file that every install, update, rollback and repair writes again; the
+  `Run` value names that path. The firewall's approval of a program that accepts inbound connections is bound to its
+  path, and the path inside `packages/<id>/<version>` is new with every update, so the prompt (or a rule the user
+  made) would apply to one version only. The path in `stable` stays, and so does the approval. The installer does not
+  touch the firewall, which would need administrator rights. A program that cannot be linked or copied there is
+  started from its version folder, with a note. Uninstall removes the folder.
 - A Windows Start-menu shortcut starts its program with the Desktop as the working directory
   (`SHGetKnownFolderPath(FOLDERID_Desktop)`, so a Desktop that OneDrive moved is found), or the profile folder when
   the Desktop cannot be resolved; the Taco shortcut has no arguments. Repair and update write the shortcut again,

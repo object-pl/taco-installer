@@ -20,6 +20,17 @@ Feature: System entries on Windows
     Then the editor entries point to version "2.0.0"
     And the node entries point to version "2.0.0"
 
+  Scenario: The node starts from the same path after an update
+    Given the Run value of the node is remembered
+    And the feed is replaced by one at version "2.0.0"
+    When I run "update --all"
+    Then the node entries point to version "2.0.0"
+    And the Run value of the node is unchanged
+
+  Scenario: Uninstall removes the stable folder of the programs that start at login
+    When I run "uninstall --all"
+    Then the stable folder is gone
+
   Scenario: The shortcut starts Taco on the Desktop
     Then the editor shortcut starts in the Desktop folder with no arguments
 
