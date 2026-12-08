@@ -244,6 +244,314 @@ fn choose_start_folder(desktop: Option<PathBuf>, profile: Option<PathBuf>) -> Op
     desktop.filter(|d| d.is_dir()).or_else(|| profile.filter(|p| p.is_dir()))
 }
 
+fn image_name(exe: &Path) -> String {
+    exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Puts `exe` at `dest` as a hard link (the same volume, no second copy of a 40 MB program), or as a copy.
+/// On Windows a running program cannot be deleted but can be renamed, so a busy file is moved aside first.
+fn link_or_copy(exe: &Path, dest: &Path) -> Result<()> {
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // Already a hard link to the exact same file: nothing to replace.
+        if let (Ok(a), Ok(b)) = (fs::metadata(exe), fs::metadata(dest))
+            && a.dev() == b.dev()
+            && a.ino() == b.ino()
+        {
+            return Ok(());
+        }
+        let name = image_name(dest);
+        let tmp = dest.with_file_name(format!(".{name}.tmp-taco"));
+        let _ = fs::remove_file(&tmp);
+        if fs::hard_link(exe, &tmp).is_err() {
+            fs::copy(exe, &tmp).ctx(|| format!("copy {} to {}", exe.display(), tmp.display()))?;
+        }
+        if let Err(e) = fs::rename(&tmp, dest) {
+            let _ = fs::remove_file(&tmp);
+            return Err(Error::io(format!("replace {}", dest.display()), e));
+        }
+        let _ = fs::remove_file(&tmp);
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        let name = image_name(dest);
+        let old_prefix = format!("{name}.");
+        if let Some(dir) = dest.parent()
+            && let Ok(entries) = fs::read_dir(dir)
+        {
+            for entry in entries.flatten() {
+                let fname = entry.file_name().to_string_lossy().into_owned();
+                if fname.starts_with(&old_prefix) && fname.ends_with(".old-taco") {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+        let mut moved_aside: Option<PathBuf> = None;
+        if dest.exists() && fs::remove_file(dest).is_err() {
+            let primary = dest.with_file_name(format!("{name}.old-taco"));
+            let _ = fs::remove_file(&primary);
+            let aside = if fs::rename(dest, &primary).is_ok() {
+                primary
+            } else {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let fallback = dest.with_file_name(format!("{name}.{}-{stamp}.old-taco", std::process::id()));
+                fs::rename(dest, &fallback).ctx(|| format!("replace {} (is it running?)", dest.display()))?;
+                fallback
+            };
+            moved_aside = Some(aside);
+        }
+        if fs::hard_link(exe, dest).is_err()
+            && let Err(e) = fs::copy(exe, dest)
+        {
+            if let Some(aside) = moved_aside {
+                let _ = fs::rename(&aside, dest);
+            }
+            return Err(Error::io(format!("copy {} to {}", exe.display(), dest.display()), e));
+        }
+        Ok(())
+    }
+}
+
+/// Makes `<root>/stable/<name>` the same program as `exe` and returns that path.
+fn make_stable(layout: &Layout, exe: &Path) -> Result<PathBuf> {
+    let name = exe.file_name().ok_or_else(|| Error::Other(format!("{} has no file name", exe.display())))?;
+    let dir = layout.stable_dir();
+    fs::create_dir_all(&dir).ctx(|| format!("create {}", dir.display()))?;
+    let dest = dir.join(name);
+    link_or_copy(exe, &dest)?;
+    Ok(dest)
+}
+
+/// The fields of a Windows `.lnk` shortcut that the installer sets and compares before rewriting.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ShortcutSpec {
+    target: String,
+    name: Option<String>,
+    working_dir: Option<String>,
+    arguments: Option<String>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl ShortcutSpec {
+    fn matches(&self, other: &ShortcutSpec) -> bool {
+        let norm_path = |p: &str| {
+            let p = p.trim();
+            let p = p.strip_prefix(r"\\?\").unwrap_or(p);
+            p.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase()
+        };
+        fn non_empty(s: Option<&str>) -> Option<&str> {
+            s.filter(|v| !v.is_empty())
+        }
+        let same_opt_path = |a: Option<&str>, b: Option<&str>| match (non_empty(a), non_empty(b)) {
+            (Some(a), Some(b)) => norm_path(a) == norm_path(b),
+            (None, None) => true,
+            _ => false,
+        };
+        norm_path(&self.target) == norm_path(&other.target)
+            && same_opt_path(self.working_dir.as_deref(), other.working_dir.as_deref())
+            && non_empty(self.arguments.as_deref()) == non_empty(other.arguments.as_deref())
+            && non_empty(self.name.as_deref()) == non_empty(other.name.as_deref())
+    }
+}
+
+/// Reads target, name, working directory and arguments from a Windows Shell Link (`.lnk`) file (MS-SHLLINK).
+/// Returns `None` when the file is truncated, corrupt, or uses a target form this reader does not decode, so
+/// the caller treats it as changed and writes a fresh shortcut.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_lnk(bytes: &[u8]) -> Option<ShortcutSpec> {
+    const HEADER_SIZE: usize = 0x4c;
+    const CLSID: [u8; 16] =
+        [0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46];
+    const HAS_LINK_TARGET_ID_LIST: u32 = 1 << 0;
+    const HAS_LINK_INFO: u32 = 1 << 1;
+    const HAS_NAME: u32 = 1 << 2;
+    const HAS_RELATIVE_PATH: u32 = 1 << 3;
+    const HAS_WORKING_DIR: u32 = 1 << 4;
+    const HAS_ARGUMENTS: u32 = 1 << 5;
+    const IS_UNICODE: u32 = 1 << 7;
+
+    let read_u16 = |buf: &[u8], off: usize| -> Option<u16> {
+        Some(u16::from_le_bytes(buf.get(off..off.checked_add(2)?)?.try_into().ok()?))
+    };
+    let read_u32 = |buf: &[u8], off: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(buf.get(off..off.checked_add(4)?)?.try_into().ok()?))
+    };
+    let read_cstr = |buf: &[u8]| -> Option<String> {
+        let end = buf.iter().position(|&b| b == 0)?;
+        Some(buf[..end].iter().map(|&b| b as char).collect())
+    };
+    let read_wcstr = |buf: &[u8]| -> Option<String> {
+        let mut units = Vec::new();
+        for chunk in buf.as_chunks::<2>().0 {
+            let u = u16::from_le_bytes(*chunk);
+            if u == 0 {
+                return Some(String::from_utf16_lossy(&units));
+            }
+            units.push(u);
+        }
+        None
+    };
+
+    if bytes.len() < HEADER_SIZE || read_u32(bytes, 0)? as usize != HEADER_SIZE || bytes[4..20] != CLSID {
+        return None;
+    }
+    let flags = read_u32(bytes, 20)?;
+    let mut pos = HEADER_SIZE;
+
+    let mut idlist_target = None;
+    if flags & HAS_LINK_TARGET_ID_LIST != 0 {
+        let size = read_u16(bytes, pos)? as usize;
+        pos = pos.checked_add(2)?;
+        let end = pos.checked_add(size)?;
+        let list = bytes.get(pos..end)?;
+        pos = end;
+        let mut cur = 0;
+        let mut drive: Option<String> = None;
+        let mut parts: Vec<String> = Vec::new();
+        while cur + 2 <= list.len() {
+            let item_size = read_u16(list, cur)? as usize;
+            if item_size == 0 {
+                break;
+            }
+            let item_end = cur.checked_add(item_size)?;
+            if item_size < 2 || item_end > list.len() {
+                return None;
+            }
+            let item = &list[cur..item_end];
+            cur = item_end;
+            if item.len() < 3 {
+                continue;
+            }
+            let kind = item[2];
+            if kind == 0x1f {
+                continue;
+            } else if kind & 0x70 == 0x20 {
+                drive = read_cstr(item.get(3..)?);
+            } else if kind & 0x70 == 0x30 {
+                let tail = item.get(14..)?;
+                let part = if kind & 0x04 != 0 { read_wcstr(tail)? } else { read_cstr(tail)? };
+                if !part.is_empty() {
+                    parts.push(part);
+                }
+            }
+        }
+        if let Some(d) = drive
+            && !parts.is_empty()
+        {
+            idlist_target = Some(format!("{}\\{}", d.trim_end_matches('\\'), parts.join("\\")));
+        }
+    }
+
+    let mut linkinfo_target = None;
+    if flags & HAS_LINK_INFO != 0 {
+        let size = read_u32(bytes, pos)? as usize;
+        let end = pos.checked_add(size)?;
+        if size < 0x1c || end > bytes.len() {
+            return None;
+        }
+        let info = &bytes[pos..end];
+        pos = end;
+        let header_size = read_u32(info, 4)? as usize;
+        let info_flags = read_u32(info, 8)?;
+        if info_flags & 0x01 != 0 {
+            let unicode_pair = if header_size >= 0x24 {
+                let base_off = read_u32(info, 28)? as usize;
+                let suffix_off = read_u32(info, 32)? as usize;
+                if base_off > 0 && base_off < info.len() {
+                    let base = read_wcstr(&info[base_off..])?;
+                    let suffix = if suffix_off > 0 && suffix_off < info.len() {
+                        read_wcstr(&info[suffix_off..]).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    Some((base, suffix))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let pair = unicode_pair.or_else(|| {
+                let base_off = read_u32(info, 16)? as usize;
+                let suffix_off = read_u32(info, 24)? as usize;
+                if base_off == 0 || base_off >= info.len() {
+                    return None;
+                }
+                let base = read_cstr(&info[base_off..])?;
+                let suffix = if suffix_off > 0 && suffix_off < info.len() {
+                    read_cstr(&info[suffix_off..]).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                Some((base, suffix))
+            });
+            if let Some((base, suffix)) = pair {
+                linkinfo_target = Some(if suffix.is_empty() {
+                    base
+                } else if base.ends_with('\\') {
+                    format!("{base}{suffix}")
+                } else {
+                    format!("{base}\\{suffix}")
+                });
+            }
+        }
+    }
+
+    let target = linkinfo_target.or(idlist_target)?;
+    let unicode = flags & IS_UNICODE != 0;
+    let read_string = |pos: &mut usize| -> Option<String> {
+        let count = read_u16(bytes, *pos)? as usize;
+        *pos = pos.checked_add(2)?;
+        if unicode {
+            let byte_len = count.checked_mul(2)?;
+            let end = pos.checked_add(byte_len)?;
+            let slice = bytes.get(*pos..end)?;
+            *pos = end;
+            let units: Vec<u16> = slice.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+            Some(String::from_utf16_lossy(&units))
+        } else {
+            let end = pos.checked_add(count)?;
+            let slice = bytes.get(*pos..end)?;
+            *pos = end;
+            Some(slice.iter().map(|&b| b as char).collect())
+        }
+    };
+
+    let name = if flags & HAS_NAME != 0 { Some(read_string(&mut pos)?) } else { None };
+    if flags & HAS_RELATIVE_PATH != 0 {
+        let _ = read_string(&mut pos)?;
+    }
+    let working_dir = if flags & HAS_WORKING_DIR != 0 { Some(read_string(&mut pos)?) } else { None };
+    let arguments = if flags & HAS_ARGUMENTS != 0 { Some(read_string(&mut pos)?) } else { None };
+
+    Some(ShortcutSpec { target, name, working_dir, arguments })
+}
+
+/// Writes a `.lnk` shortcut only when `path` does not already match `want`, so Windows sees no change on an
+/// update whose target stays on the stable path. Returns whether the file was written.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn write_lnk_if_changed(
+    path: &Path,
+    want: &ShortcutSpec,
+    write: impl FnOnce(&Path, &ShortcutSpec) -> Result<()>,
+) -> Result<bool> {
+    let unchanged = fs::read(path).ok().and_then(|bytes| parse_lnk(&bytes)).is_some_and(|have| have.matches(want));
+    if unchanged {
+        return Ok(false);
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).ctx(|| format!("create {}", dir.display()))?;
+    }
+    write(path, want)?;
+    Ok(true)
+}
+
 #[cfg(not(windows))]
 mod platform {
     use std::os::unix::process::CommandExt;
@@ -438,14 +746,33 @@ mod platform {
                 for (src, rel) in &icons {
                     let dest = layout.icon_dir.join(rel);
                     let bytes = fs::read(src).ctx(|| format!("read {}", src.display()))?;
-                    write_atomic(&dest, bytes)?;
+                    if fs::read(&dest).ok().as_deref() != Some(bytes.as_slice()) {
+                        write_atomic(&dest, bytes)?;
+                    }
                     out.push(applied("file", &dest));
                 }
+                // Point the launcher at `<root>/stable/<exe>` so updates do not rewrite the `.desktop` file.
+                let target = match make_stable(layout, exe) {
+                    Ok(stable) => {
+                        out.push(applied("file", &stable));
+                        stable
+                    }
+                    Err(err) => {
+                        (ctx.warn)(&format!("{} starts from its version folder: {err}", image_name(exe)));
+                        exe.to_path_buf()
+                    }
+                };
                 let icon = icons.first().and_then(|(_, rel)| rel.file_stem()).map(|s| s.to_string_lossy().into_owned());
                 let path = layout.shortcut_dir.join(format!("{}.desktop", e.name));
-                write_atomic(&path, desktop_text(e, exe, &expanded_args(layout, &e.args), icon.as_deref()))?;
+                let content = desktop_text(e, &target, &expanded_args(layout, &e.args), icon.as_deref());
+                let changed = fs::read_to_string(&path).ok().as_deref() != Some(content.as_str());
+                if changed {
+                    write_atomic(&path, content)?;
+                }
                 out.push(applied("file", &path));
-                refresh_desktop_database(ctx);
+                if changed {
+                    refresh_desktop_database(ctx);
+                }
             }
             // Never both: a machine has the autostart file of the desktop or the unit of the headless node.
             EntryKind::Autostart if ctx.node_service == NodeService::None => {}
@@ -504,6 +831,9 @@ mod platform {
                     break;
                 }
             }
+        }
+        if location.parent() == Some(ctx.layout.stable_dir().as_path()) {
+            let _ = fs::remove_dir(ctx.layout.stable_dir());
         }
         if location.parent() == Some(ctx.layout.shortcut_dir.as_path()) {
             refresh_desktop_database(ctx);
@@ -783,32 +1113,6 @@ pub(crate) mod platform {
         Ok(true)
     }
 
-    /// Puts `exe` at `dest` as a hard link (the same volume, no second copy of a 40 MB program), or as a copy. A
-    /// running program cannot be deleted but can be renamed, so an older one is moved aside first.
-    fn link_or_copy(exe: &Path, dest: &Path) -> Result<()> {
-        if dest.exists() {
-            let aside = dest.with_extension("exe.old-taco");
-            let _ = fs::remove_file(&aside);
-            if fs::remove_file(dest).is_err() {
-                fs::rename(dest, &aside).ctx(|| format!("replace {} (is it running?)", dest.display()))?;
-            }
-        }
-        if fs::hard_link(exe, dest).is_err() {
-            fs::copy(exe, dest).ctx(|| format!("copy {} to {}", exe.display(), dest.display()))?;
-        }
-        Ok(())
-    }
-
-    /// Makes `<root>\stable\<name>` the same program as `exe` and returns that path.
-    fn make_stable(layout: &Layout, exe: &Path) -> Result<PathBuf> {
-        let name = exe.file_name().ok_or_else(|| Error::Other(format!("{} has no file name", exe.display())))?;
-        let dir = layout.stable_dir();
-        fs::create_dir_all(&dir).ctx(|| format!("create {}", dir.display()))?;
-        let dest = dir.join(name);
-        link_or_copy(exe, &dest)?;
-        Ok(dest)
-    }
-
     /// The program to start for an autostart entry: the stable path when it holds this version's file (the
     /// same size; it is a link of it or a copy), else the file of the version folder.
     fn start_path(layout: &Layout, exe: &Path) -> PathBuf {
@@ -883,20 +1187,51 @@ pub(crate) mod platform {
                 out.push(Applied { kind: "path".into(), location: bin.to_string_lossy().into_owned(), unit: None });
             }
             EntryKind::Shortcut => {
+                // Point the shortcut at `<root>\stable\<exe>` so the target path stays the same across updates;
+                // Windows treats every new shortcut target path as a newly installed program ("Recently added").
+                let target = match make_stable(ctx.layout, exe) {
+                    Ok(stable) => {
+                        out.push(Applied {
+                            kind: "file".into(),
+                            location: stable.to_string_lossy().into_owned(),
+                            unit: None,
+                        });
+                        stable
+                    }
+                    Err(err) => {
+                        (ctx.warn)(&format!(
+                            "{} starts from its version folder: {err}; Windows may show it as recently added after an update",
+                            image_name(exe)
+                        ));
+                        exe.to_path_buf()
+                    }
+                };
                 let path = ctx.layout.shortcut_dir.join(format!("{}.lnk", e.name));
-                fs::create_dir_all(&ctx.layout.shortcut_dir)
-                    .ctx(|| format!("create {}", ctx.layout.shortcut_dir.display()))?;
-                let mut link = mslnk::ShellLink::new(exe).map_err(|e| Error::Other(format!("shortcut: {e}")))?;
-                link.set_name(Some(e.title.clone().unwrap_or_else(|| e.name.clone())));
+                let name = e.title.clone().unwrap_or_else(|| e.name.clone());
                 // The program starts on the Desktop, not in its own install folder: a version folder is gone after
                 // the next update, and a program that opens "the current folder" should not open its own files.
-                link.set_working_dir(start_folder().map(|d| d.to_string_lossy().into_owned()));
-                if !e.args.is_empty() {
-                    link.set_arguments(Some(
-                        expanded_args(ctx.layout, &e.args).iter().map(|a| quote(a)).collect::<Vec<_>>().join(" "),
-                    ));
-                }
-                link.create_lnk(&path).map_err(|e| Error::Other(format!("shortcut {}: {e}", path.display())))?;
+                let working_dir = start_folder().map(|d| d.to_string_lossy().into_owned());
+                let arguments = if e.args.is_empty() {
+                    None
+                } else {
+                    Some(expanded_args(ctx.layout, &e.args).iter().map(|a| quote(a)).collect::<Vec<_>>().join(" "))
+                };
+                let want = ShortcutSpec {
+                    target: target.to_string_lossy().into_owned(),
+                    name: Some(name),
+                    working_dir,
+                    arguments,
+                };
+                write_lnk_if_changed(&path, &want, |p, spec| {
+                    let mut link =
+                        mslnk::ShellLink::new(&spec.target).map_err(|e| Error::Other(format!("shortcut: {e}")))?;
+                    link.set_name(spec.name.clone());
+                    link.set_working_dir(spec.working_dir.clone());
+                    if let Some(args) = &spec.arguments {
+                        link.set_arguments(Some(args.clone()));
+                    }
+                    link.create_lnk(p).map_err(|e| Error::Other(format!("shortcut {}: {e}", p.display())))
+                })?;
                 out.push(Applied { kind: "file".into(), location: path.to_string_lossy().into_owned(), unit: None });
             }
             EntryKind::Autostart => {
@@ -980,7 +1315,7 @@ pub(crate) mod platform {
             // A program that is still ending cannot be deleted but can be renamed; what is left of it goes with
             // the next replace or with the install folder.
             if result.is_err() && location.exists() {
-                let aside = location.with_extension("exe.old-taco");
+                let aside = location.with_file_name(format!("{}.old-taco", image_name(location)));
                 let _ = fs::remove_file(&aside);
                 if fs::rename(location, &aside).is_ok() {
                     result = Ok(());
@@ -996,10 +1331,6 @@ pub(crate) mod platform {
             let _ = fs::remove_dir(ctx.layout.stable_dir());
         }
         result
-    }
-
-    fn image_name(exe: &Path) -> String {
-        exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
     pub fn stop(_ctx: &Context, e: &Entry) {
@@ -1239,49 +1570,31 @@ mod tests {
         let mut entries = default_entries("taco-editor");
         entries.extend(default_entries("taco-node"));
         let applied = apply(&ctx, &pkg, &entries).unwrap();
-        assert_eq!(applied.len(), 5);
+        assert_eq!(applied.len(), 6);
         assert_eq!(fs::read_link(layout.bin_dir.join("taco")).unwrap(), pkg.join("taco"));
+        let stable_taco = layout.stable_dir().join("taco");
+        assert_eq!(fs::read(&stable_taco).unwrap(), b"x");
+        assert!(applied.iter().any(|a| a.kind == "file" && a.location == stable_taco.to_string_lossy()));
         let desktop = fs::read_to_string(layout.shortcut_dir.join("pl.taco.editor.desktop")).unwrap();
         for line in [
-            "Name=Taco
-",
-            "Icon=taco
-",
-            "StartupWMClass=pl.taco.editor
-",
-            "MimeType=inode/directory;
-",
-            "Terminal=false
-",
+            "Name=Taco\n",
+            "Icon=taco\n",
+            "StartupWMClass=pl.taco.editor\n",
+            "MimeType=inode/directory;\n",
+            "Terminal=false\n",
         ] {
-            assert!(
-                desktop.contains(line),
-                "{line:?} is missing from
-{desktop}"
-            );
+            assert!(desktop.contains(line), "{line:?} is missing from\n{desktop}");
         }
-        assert!(
-            desktop.contains(&format!(
-                "Exec={} %F
-",
-                pkg.join("taco").display()
-            )),
-            "{desktop}"
-        );
+        assert!(desktop.contains(&format!("Exec={} %F\n", stable_taco.display())), "{desktop}");
         assert_eq!(fs::read(layout.icon_dir.join("hicolor/48x48/apps/taco.png")).unwrap(), b"png");
         let autostart = fs::read_to_string(layout.autostart_dir.join("taco-tray.desktop")).unwrap();
-        assert!(
-            autostart.contains(&format!(
-                "Exec={}
-",
-                pkg.join("taco-tray").display()
-            )),
-            "{autostart}"
-        );
+        assert!(autostart.contains(&format!("Exec={}\n", pkg.join("taco-tray").display())), "{autostart}");
         remove(&ctx, &applied).unwrap();
         assert!(fs::symlink_metadata(layout.bin_dir.join("taco")).is_err());
         assert!(!layout.autostart_dir.join("taco-tray.desktop").exists());
         assert!(!layout.shortcut_dir.join("pl.taco.editor.desktop").exists());
+        assert!(!stable_taco.exists());
+        assert!(!layout.stable_dir().exists(), "the empty stable folder is removed");
         assert!(!layout.icon_dir.join("hicolor/48x48").exists(), "the empty size folder is removed");
         assert!(layout.icon_dir.join("hicolor").exists(), "the theme folder stays");
     }
@@ -1413,5 +1726,388 @@ mod tests {
         }];
         assert!(apply(&ctx, &pkg, &entries).is_err());
         assert_eq!(fs::read(layout.bin_dir.join("taco")).unwrap(), b"mine");
+    }
+
+    /// Builds a minimal MS-SHLLINK `.lnk` buffer matching `mslnk`'s layout (LinkTargetIDList + StringData) with
+    /// an arbitrary header `file_size`, for cross-platform tests of `parse_lnk` and `write_lnk_if_changed`.
+    fn fake_mslnk_bytes(spec: &ShortcutSpec, file_size: u32) -> Vec<u8> {
+        let mut flags: u32 = (1 << 0) | (1 << 3) | (1 << 7); // IDList | RelativePath | IsUnicode
+        if spec.name.is_some() {
+            flags |= 1 << 2;
+        }
+        if spec.working_dir.is_some() {
+            flags |= 1 << 4;
+        }
+        if spec.arguments.is_some() {
+            flags |= 1 << 5;
+        }
+        let mut out = vec![0u8; 0x4c];
+        out[0..4].copy_from_slice(&0x4cu32.to_le_bytes());
+        out[4..20].copy_from_slice(&[
+            0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
+        ]);
+        out[20..24].copy_from_slice(&flags.to_le_bytes());
+        out[52..56].copy_from_slice(&file_size.to_le_bytes());
+
+        // LinkTargetIDList: Computer + Drive + FileEntry items.
+        let mut idlist = Vec::new();
+        // Computer item (20 bytes)
+        idlist.extend_from_slice(&[
+            0x14, 0x00, 0x1f, 0x50, 0xe0, 0x4f, 0xd0, 0x20, 0xea, 0x3a, 0x69, 0x10, 0xa2, 0xd8, 0x08, 0x00, 0x2b, 0x30,
+            0x30, 0x9d,
+        ]);
+        let norm = spec.target.replace('/', "\\");
+        let mut parts = norm.split('\\').filter(|s| !s.is_empty());
+        let drive = parts.next().unwrap();
+        let mut drive_item = [0u8; 25];
+        drive_item[0..2].copy_from_slice(&25u16.to_le_bytes());
+        drive_item[2] = 0x2f;
+        let drive_str = format!("{drive}\\");
+        drive_item[3..3 + drive_str.len()].copy_from_slice(drive_str.as_bytes());
+        idlist.extend_from_slice(&drive_item);
+
+        let rest: Vec<&str> = parts.collect();
+        for (i, part) in rest.iter().enumerate() {
+            let is_dir = i + 1 < rest.len();
+            let unicode = !part.is_ascii();
+            let kind = match (is_dir, unicode) {
+                (true, false) => 0x31u8,
+                (true, true) => 0x35u8,
+                (false, false) => 0x32u8,
+                (false, true) => 0x36u8,
+            };
+            let mut item = vec![0u8; 14];
+            item[2] = kind;
+            if unicode {
+                for u in part.encode_utf16() {
+                    item.extend_from_slice(&u.to_le_bytes());
+                }
+                item.extend_from_slice(&0u16.to_le_bytes());
+            } else {
+                item.extend_from_slice(part.as_bytes());
+                item.push(0);
+            }
+            let len = item.len() as u16;
+            item[0..2].copy_from_slice(&len.to_le_bytes());
+            idlist.extend_from_slice(&item);
+        }
+        idlist.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(idlist.len() as u16).to_le_bytes());
+        out.extend_from_slice(&idlist);
+
+        let push_utf16 = |buf: &mut Vec<u8>, s: &str| {
+            let units: Vec<u16> = s.encode_utf16().collect();
+            buf.extend_from_slice(&(units.len() as u16).to_le_bytes());
+            for u in units {
+                buf.extend_from_slice(&u.to_le_bytes());
+            }
+        };
+        if let Some(name) = &spec.name {
+            push_utf16(&mut out, name);
+        }
+        push_utf16(&mut out, &format!("./{}", rest.last().copied().unwrap_or("taco.exe")));
+        if let Some(wd) = &spec.working_dir {
+            push_utf16(&mut out, wd);
+        }
+        if let Some(args) = &spec.arguments {
+            push_utf16(&mut out, args);
+        }
+        out
+    }
+
+    /// Builds a minimal `.lnk` with a `LinkInfo` block (Unicode local base path), as `WScript.Shell` writes.
+    fn fake_linkinfo_lnk_bytes(spec: &ShortcutSpec) -> Vec<u8> {
+        let mut flags: u32 = (1 << 1) | (1 << 7); // LinkInfo | IsUnicode
+        if spec.name.is_some() {
+            flags |= 1 << 2;
+        }
+        if spec.working_dir.is_some() {
+            flags |= 1 << 4;
+        }
+        if spec.arguments.is_some() {
+            flags |= 1 << 5;
+        }
+        let mut out = vec![0u8; 0x4c];
+        out[0..4].copy_from_slice(&0x4cu32.to_le_bytes());
+        out[4..20].copy_from_slice(&[
+            0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
+        ]);
+        out[20..24].copy_from_slice(&flags.to_le_bytes());
+
+        // LinkInfo header (0x24 bytes) + ANSI base + ANSI suffix + UTF-16LE base + UTF-16LE suffix.
+        let mut info = vec![0u8; 0x24];
+        info[4..8].copy_from_slice(&0x24u32.to_le_bytes());
+        info[8..12].copy_from_slice(&1u32.to_le_bytes()); // VolumeIDAndLocalBasePath
+        let ansi_base_off = info.len() as u32;
+        info.extend_from_slice(b"C:\\short\\taco.exe\0");
+        let ansi_suffix_off = info.len() as u32;
+        info.push(0);
+        let uni_base_off = info.len() as u32;
+        for u in spec.target.encode_utf16() {
+            info.extend_from_slice(&u.to_le_bytes());
+        }
+        info.extend_from_slice(&0u16.to_le_bytes());
+        let uni_suffix_off = info.len() as u32;
+        info.extend_from_slice(&0u16.to_le_bytes());
+        let info_len = info.len() as u32;
+        info[0..4].copy_from_slice(&info_len.to_le_bytes());
+        info[16..20].copy_from_slice(&ansi_base_off.to_le_bytes());
+        info[24..28].copy_from_slice(&ansi_suffix_off.to_le_bytes());
+        info[28..32].copy_from_slice(&uni_base_off.to_le_bytes());
+        info[32..36].copy_from_slice(&uni_suffix_off.to_le_bytes());
+        out.extend_from_slice(&info);
+
+        let push_utf16 = |buf: &mut Vec<u8>, s: &str| {
+            let units: Vec<u16> = s.encode_utf16().collect();
+            buf.extend_from_slice(&(units.len() as u16).to_le_bytes());
+            for u in units {
+                buf.extend_from_slice(&u.to_le_bytes());
+            }
+        };
+        if let Some(name) = &spec.name {
+            push_utf16(&mut out, name);
+        }
+        if let Some(wd) = &spec.working_dir {
+            push_utf16(&mut out, wd);
+        }
+        if let Some(args) = &spec.arguments {
+            push_utf16(&mut out, args);
+        }
+        out
+    }
+
+    #[test]
+    fn lnk_parser_reads_mslnk_and_linkinfo_and_skips_rewriting_unchanged_shortcuts() {
+        let dir = tempfile::tempdir().unwrap();
+        let lnk = dir.path().join("Taco.lnk");
+        let want = ShortcutSpec {
+            target: r"C:\Users\Alice\AppData\Local\Programs\Taco\stable\taco.exe".into(),
+            name: Some("Taco".into()),
+            working_dir: Some(r"C:\Users\Alice\Desktop".into()),
+            arguments: None,
+        };
+
+        // Parse both mslnk-style (IDList) and WScript.Shell-style (LinkInfo, including non-ASCII path).
+        let parsed = parse_lnk(&fake_mslnk_bytes(&want, 12_345)).expect("mslnk bytes parse");
+        assert!(parsed.matches(&want));
+        let unicode_spec = ShortcutSpec {
+            target: r"C:\Users\Łukasz\AppData\Local\Programs\Taco\stable\taco.exe".into(),
+            name: Some("Taco".into()),
+            working_dir: Some(r"C:\Users\Łukasz\Desktop".into()),
+            arguments: Some("--flag".into()),
+        };
+        assert_eq!(parse_lnk(&fake_mslnk_bytes(&unicode_spec, 99)), Some(unicode_spec.clone()));
+        assert_eq!(parse_lnk(&fake_linkinfo_lnk_bytes(&unicode_spec)), Some(unicode_spec));
+        assert_eq!(parse_lnk(b"not a shortcut"), None);
+
+        // First write creates the file.
+        let mut writes = 0usize;
+        let wrote = write_lnk_if_changed(&lnk, &want, |p, s| {
+            writes += 1;
+            fs::write(p, fake_mslnk_bytes(s, 100)).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert!(wrote);
+        assert_eq!(writes, 1);
+
+        // Set mtime far in the past to verify an unchanged update does not touch the file at all.
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        fs::File::options().write(true).open(&lnk).unwrap().set_modified(past).unwrap();
+
+        // Same spec (even with different drive casing/trailing slash): not rewritten, mtime untouched.
+        let same_case = ShortcutSpec {
+            target: r"c:\users\alice\appdata\local\programs\taco\stable\taco.exe".into(),
+            working_dir: Some(r"C:\Users\Alice\Desktop\".into()),
+            ..want.clone()
+        };
+        let wrote = write_lnk_if_changed(&lnk, &same_case, |_, _| {
+            writes += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!wrote, "unchanged shortcut must not be rewritten");
+        assert_eq!(writes, 1);
+        assert_eq!(fs::metadata(&lnk).unwrap().modified().unwrap(), past);
+
+        // Any field change (target, working_dir, arguments, name) rewrites the shortcut.
+        for changed in [
+            ShortcutSpec {
+                target: r"C:\Users\Alice\AppData\Local\Programs\Taco\packages\taco-editor\1.0.0\taco.exe".into(),
+                ..want.clone()
+            },
+            ShortcutSpec { working_dir: Some(r"C:\Users\Alice".into()), ..want.clone() },
+            ShortcutSpec { arguments: Some("--open".into()), ..want.clone() },
+            ShortcutSpec { name: Some("Taco Editor".into()), ..want.clone() },
+        ] {
+            let before = writes;
+            let wrote = write_lnk_if_changed(&lnk, &changed, |p, s| {
+                writes += 1;
+                fs::write(p, fake_mslnk_bytes(s, 200)).unwrap();
+                Ok(())
+            })
+            .unwrap();
+            assert!(wrote, "changed shortcut must be rewritten: {changed:?}");
+            assert_eq!(writes, before + 1);
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn linux_shortcut_uses_stable_path_and_skips_rewriting_when_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            root: dir.path().join("root"),
+            config_dir: dir.path().join("config"),
+            shortcut_dir: dir.path().join("applications"),
+            bin_dir: dir.path().join("bin"),
+            autostart_dir: dir.path().join("autostart"),
+            unit_dir: dir.path().join("systemd"),
+            icon_dir: dir.path().join("icons"),
+        };
+        let v1 = dir.path().join("pkg-1");
+        let v2 = dir.path().join("pkg-2");
+        fs::create_dir_all(&v1).unwrap();
+        fs::create_dir_all(&v2).unwrap();
+        fs::write(v1.join("taco"), b"editor-v1").unwrap();
+        fs::write(v2.join("taco"), b"editor-v2-longer").unwrap();
+
+        let warn = |_: &str| {};
+        let agents = AgentContext::default();
+        let ctx = Context {
+            layout: &layout,
+            activate: false,
+            warn: &warn,
+            agents: &agents,
+            node_service: NodeService::Autostart,
+        };
+        let shortcut_only: Vec<Entry> =
+            default_entries("taco-editor").into_iter().filter(|e| e.kind == EntryKind::Shortcut).collect();
+
+        let applied_v1 = apply(&ctx, &v1, &shortcut_only).unwrap();
+        let stable = layout.stable_dir().join("taco");
+        let desktop_path = layout.shortcut_dir.join("pl.taco.editor.desktop");
+        assert_eq!(fs::read(&stable).unwrap(), b"editor-v1");
+        assert!(applied_v1.iter().any(|a| a.location == stable.to_string_lossy()));
+        let text = fs::read_to_string(&desktop_path).unwrap();
+        assert!(text.contains(&format!("Exec={} %F\n", stable.display())), "{text}");
+
+        // Move mtime into the past, then update to v2: stable binary changes, .desktop file is untouched.
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        fs::File::options().write(true).open(&desktop_path).unwrap().set_modified(past).unwrap();
+
+        let applied_v2 = apply(&ctx, &v2, &shortcut_only).unwrap();
+        assert_eq!(fs::read(&stable).unwrap(), b"editor-v2-longer");
+        assert_eq!(applied_v1, applied_v2);
+        assert_eq!(
+            fs::metadata(&desktop_path).unwrap().modified().unwrap(),
+            past,
+            "unchanged .desktop file must not be rewritten on update"
+        );
+
+        // Changing the shortcut title rewrites the .desktop file.
+        let mut renamed = shortcut_only.clone();
+        renamed[0].title = Some("Taco Preview".into());
+        apply(&ctx, &v2, &renamed).unwrap();
+        assert_ne!(fs::metadata(&desktop_path).unwrap().modified().unwrap(), past);
+        assert!(fs::read_to_string(&desktop_path).unwrap().contains("Name=Taco Preview\n"));
+
+        remove(&ctx, &applied_v2).unwrap();
+        assert!(!desktop_path.exists());
+        assert!(!stable.exists());
+        assert!(!layout.stable_dir().exists());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn shortcut_falls_back_to_version_path_with_warning_when_stable_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            root: dir.path().join("root"),
+            config_dir: dir.path().join("config"),
+            shortcut_dir: dir.path().join("applications"),
+            bin_dir: dir.path().join("bin"),
+            autostart_dir: dir.path().join("autostart"),
+            unit_dir: dir.path().join("systemd"),
+            icon_dir: dir.path().join("icons"),
+        };
+        // Block `<root>/stable` with a regular file so `make_stable` fails.
+        fs::create_dir_all(&layout.root).unwrap();
+        fs::write(layout.stable_dir(), b"not a directory").unwrap();
+        let pkg = dir.path().join("pkg");
+        fs::create_dir_all(&pkg).unwrap();
+        fs::write(pkg.join("taco"), b"v1").unwrap();
+
+        let warnings = std::cell::RefCell::new(Vec::<String>::new());
+        let warn = |m: &str| warnings.borrow_mut().push(m.to_owned());
+        let agents = AgentContext::default();
+        let ctx = Context {
+            layout: &layout,
+            activate: false,
+            warn: &warn,
+            agents: &agents,
+            node_service: NodeService::Autostart,
+        };
+        let shortcut_only: Vec<Entry> =
+            default_entries("taco-editor").into_iter().filter(|e| e.kind == EntryKind::Shortcut).collect();
+
+        let applied = apply(&ctx, &pkg, &shortcut_only).unwrap();
+        assert!(!warnings.borrow().is_empty(), "a fallback warning is emitted");
+        let desktop = fs::read_to_string(layout.shortcut_dir.join("pl.taco.editor.desktop")).unwrap();
+        assert!(desktop.contains(&format!("Exec={} %F\n", pkg.join("taco").display())), "{desktop}");
+        assert_eq!(applied.len(), 1, "only the .desktop file is recorded when stable failed");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_shortcut_uses_stable_path_and_skips_rewriting_when_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            root: dir.path().join("root"),
+            config_dir: dir.path().join("config"),
+            shortcut_dir: dir.path().join("StartMenu"),
+            bin_dir: dir.path().join("root").join("bin"),
+            autostart_dir: PathBuf::new(),
+            unit_dir: PathBuf::new(),
+            icon_dir: PathBuf::new(),
+        };
+        let v1 = dir.path().join("pkg-1");
+        let v2 = dir.path().join("pkg-2");
+        fs::create_dir_all(&v1).unwrap();
+        fs::create_dir_all(&v2).unwrap();
+        fs::write(v1.join("taco.exe"), b"MZ-v1").unwrap();
+        fs::write(v2.join("taco.exe"), b"MZ-v2-different-size").unwrap();
+
+        let warn = |_: &str| {};
+        let agents = AgentContext::default();
+        let ctx =
+            Context { layout: &layout, activate: false, warn: &warn, agents: &agents, node_service: NodeService::Auto };
+        let shortcut_only: Vec<Entry> =
+            default_entries("taco-editor").into_iter().filter(|e| e.kind == EntryKind::Shortcut).collect();
+
+        let applied_v1 = apply(&ctx, &v1, &shortcut_only).unwrap();
+        let stable = layout.stable_dir().join("taco.exe");
+        let lnk = layout.shortcut_dir.join("Taco.lnk");
+        assert_eq!(fs::read(&stable).unwrap(), b"MZ-v1");
+        assert!(applied_v1.iter().any(|a| a.location == stable.to_string_lossy()));
+        let parsed = parse_lnk(&fs::read(&lnk).unwrap()).expect("created .lnk parses");
+        assert!(parsed.target.eq_ignore_ascii_case(&stable.to_string_lossy()), "target: {}", parsed.target);
+
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        fs::File::options().write(true).open(&lnk).unwrap().set_modified(past).unwrap();
+
+        let applied_v2 = apply(&ctx, &v2, &shortcut_only).unwrap();
+        assert_eq!(fs::read(&stable).unwrap(), b"MZ-v2-different-size");
+        assert_eq!(applied_v1, applied_v2);
+        assert_eq!(
+            fs::metadata(&lnk).unwrap().modified().unwrap(),
+            past,
+            "unchanged .lnk must not be rewritten when exe size changes"
+        );
+
+        remove(&ctx, &applied_v2).unwrap();
+        assert!(!lnk.exists());
+        assert!(!stable.exists());
+        assert!(!layout.stable_dir().exists());
     }
 }

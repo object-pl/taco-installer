@@ -257,9 +257,52 @@ impl Installer {
         }
     }
 
-    /// The programs of the installed editor that run now.
+    /// The file names of the editor package's executables (e.g. `taco.exe` / `taco`), used to pick editor
+    /// processes out of the shared `stable` folder without counting the tray (`taco-tray`) or the installer.
+    fn editor_exe_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut add = |entries: &[feed::Entry]| {
+            for e in entries {
+                if let Some(name) = Path::new(&e.exe).file_name().and_then(|n| n.to_str())
+                    && !names.iter().any(|n: &String| n.eq_ignore_ascii_case(name))
+                {
+                    names.push(name.to_owned());
+                }
+            }
+        };
+        if let Some(inst) = self.state.packages.get(EDITOR_ID) {
+            add(&inst.current.entries);
+            if let Some(prev) = &inst.previous {
+                add(&prev.entries);
+            }
+        }
+        add(&entries::default_entries(EDITOR_ID));
+        names
+    }
+
+    /// The programs of the installed editor that run now, from its package folder or from the stable folder.
     pub fn running_editor(&self) -> Vec<process::Running> {
-        process::running_in(&self.layout.packages_dir().join(EDITOR_ID))
+        self.running_editor_with(&process::running_in)
+    }
+
+    fn running_editor_with(&self, running_in: &dyn Fn(&Path) -> Vec<process::Running>) -> Vec<process::Running> {
+        let pkg_dir = self.layout.packages_dir().join(EDITOR_ID);
+        let stable_dir = self.layout.stable_dir();
+        let editor_names = self.editor_exe_names();
+        let mut found = running_in(&pkg_dir);
+        for r in running_in(&stable_dir) {
+            let matches = r.exe.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+                editor_names
+                    .iter()
+                    .any(|want| if cfg!(windows) { name.eq_ignore_ascii_case(want) } else { name == want })
+            });
+            if matches {
+                found.push(r);
+            }
+        }
+        found.sort_by_key(|r| r.pid);
+        found.dedup_by_key(|r| r.pid);
+        found
     }
 
     /// Fails with `EditorRunning` when `ids` include the editor and it is running: its files are in use, and
@@ -1262,5 +1305,111 @@ fn remove_dir_if_exists(dir: &Path) -> Result<()> {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(Error::io(format!("remove {}", dir.display()), e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feed::{Entry, EntryKind};
+
+    fn test_layout(root: &Path) -> Layout {
+        Layout {
+            root: root.to_path_buf(),
+            config_dir: root.join("config"),
+            shortcut_dir: root.join("shortcuts"),
+            bin_dir: root.join("bin"),
+            autostart_dir: root.join("autostart"),
+            unit_dir: root.join("systemd"),
+            icon_dir: root.join("icons"),
+        }
+    }
+
+    #[test]
+    fn running_editor_finds_stable_editor_and_ignores_tray() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = test_layout(dir.path());
+        let mut installer = Installer::with_layout(layout.clone(), Options::default()).unwrap();
+
+        // Populate state with explicit Windows-style editor entry (`taco.exe`) so the test covers both
+        // state-derived exe names and filtering out `taco-tray.exe` / `taco-installer-window.exe`.
+        let editor_entry = Entry {
+            kind: EntryKind::Shortcut,
+            name: "Taco".into(),
+            exe: "taco.exe".into(),
+            title: Some("Taco".into()),
+            args: vec![],
+            when_exists: None,
+            direct: false,
+            wm_class: None,
+            mime: vec![],
+        };
+        installer.state.packages.insert(
+            EDITOR_ID.into(),
+            Installed {
+                current: Version {
+                    version: "1.0.0".into(),
+                    title: "Taco".into(),
+                    depends: vec![],
+                    url: "http://example.invalid/taco.zip".into(),
+                    sha256: "0".repeat(64),
+                    size: 1,
+                    archive: None,
+                    files: BTreeMap::new(),
+                    entries: vec![editor_entry],
+                    applied: vec![],
+                    notes: None,
+                },
+                previous: None,
+                explicit: true,
+            },
+        );
+
+        let pkg_dir = layout.packages_dir().join(EDITOR_ID);
+        let stable_dir = layout.stable_dir();
+        let fake = |d: &Path| {
+            if d == pkg_dir {
+                vec![process::Running { pid: 101, exe: pkg_dir.join("1.0.0").join("taco.exe") }]
+            } else if d == stable_dir {
+                vec![
+                    process::Running { pid: 202, exe: stable_dir.join("taco.exe") },
+                    process::Running { pid: 203, exe: stable_dir.join("taco-tray.exe") },
+                    process::Running { pid: 204, exe: stable_dir.join("taco-installer-window.exe") },
+                ]
+            } else {
+                vec![]
+            }
+        };
+
+        let found = installer.running_editor_with(&fake);
+        let pids: Vec<u32> = found.iter().map(|r| r.pid).collect();
+        assert_eq!(pids, vec![101, 202], "must find both versioned and stable editor, not tray or installer");
+
+        // When only the tray runs from the stable folder, the editor is not considered running.
+        let only_tray = |d: &Path| {
+            if d == stable_dir {
+                vec![process::Running { pid: 203, exe: stable_dir.join("taco-tray.exe") }]
+            } else {
+                vec![]
+            }
+        };
+        assert!(installer.running_editor_with(&only_tray).is_empty());
+
+        // Without state entries, default editor exe names still match the stable editor and ignore the tray.
+        let empty = Installer::with_layout(layout, Options::default()).unwrap();
+        let default_exe = if cfg!(windows) { "taco.exe" } else { "taco" };
+        let default_tray = if cfg!(windows) { "taco-tray.exe" } else { "taco-tray" };
+        let stable_only = |d: &Path| {
+            if d == stable_dir {
+                vec![
+                    process::Running { pid: 301, exe: stable_dir.join(default_exe) },
+                    process::Running { pid: 302, exe: stable_dir.join(default_tray) },
+                ]
+            } else {
+                vec![]
+            }
+        };
+        let found_default = empty.running_editor_with(&stable_only);
+        assert_eq!(found_default.iter().map(|r| r.pid).collect::<Vec<_>>(), vec![301]);
     }
 }

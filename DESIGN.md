@@ -183,17 +183,18 @@ belong to the release of their version.
   features" (`HKCU\...\Uninstall\Taco`), a folder on the `PATH`, the `[agents]` entries of `machine.toml`.
   The `PATH` entry on Windows is `<root>\bin` in the `Path` value of `HKCU\Environment`; each `launcher` entry
   is a `.cmd` shim in that folder, and the folder leaves the `Path` with its last shim.
-- On Windows a program that starts at login (the tray of the node) is started from `<root>\stable\<name>.exe`, a hard
-  link (or a copy) of the current version's file that every install, update, rollback and repair writes again; the
-  `Run` value names that path. The firewall's approval of a program that accepts inbound connections is bound to its
-  path, and the path inside `packages/<id>/<version>` is new with every update, so the prompt (or a rule the user
-  made) would apply to one version only. The path in `stable` stays, and so does the approval. The installer does not
-  touch the firewall, which would need administrator rights. A program that cannot be linked or copied there is
+- Programs launched by system entries that should keep a stable path across updates run from `<root>/stable/<name>`,
+  a hard link (or a copy) of the current version's file that every install, update, rollback and repair updates:
+  on Windows this covers both autostart programs (the tray of the node, so the firewall's approval bound to its path
+  stays) and Start-menu shortcuts (so Windows does not treat every update's new target path as a newly installed
+  "Recently added" app); on Linux it covers `.desktop` launchers. A program that cannot be linked or copied there is
   started from its version folder, with a note. Uninstall removes the folder.
 - A Windows Start-menu shortcut starts its program with the Desktop as the working directory
   (`SHGetKnownFolderPath(FOLDERID_Desktop)`, so a Desktop that OneDrive moved is found), or the profile folder when
-  the Desktop cannot be resolved; the Taco shortcut has no arguments. Repair and update write the shortcut again,
-  which also corrects shortcuts made by older installers. The `.desktop` entries on Linux are unchanged.
+  the Desktop cannot be resolved; the Taco shortcut has no arguments. When an existing `.lnk` already matches the
+  target, arguments, working directory and name it is left untouched (so Windows sees no change); repair and update
+  rewrite it only when something differs (which also migrates shortcuts made by older installers). The same no-rewrite
+  rule applies to `.desktop` launchers on Linux.
 - The programs carry the installer icon (`assets/taco-installer.ico`, 16 to 256 px). `assets/icon_res.rs`, called from each
   `build.rs`, writes the `.res` file and passes it to the linker on MSVC targets, so a cross build with
   `cargo xwin` needs no resource compiler. The window sets the 32 px frame as its title-bar icon.
