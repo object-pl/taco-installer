@@ -557,19 +557,44 @@ step!(entries_point_to, |w, a| {
     let want = format!("taco-editor{}{}", std::path::MAIN_SEPARATOR, &a[0]);
     #[cfg(windows)]
     {
-        let path = w.shortcut_dir().join("Taco.lnk");
-        let script = format!("(New-Object -ComObject WScript.Shell).CreateShortcut('{}').TargetPath", path.display());
-        let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).output().unwrap();
-        let target = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert!(target.contains(&want), "the shortcut points to {target}");
-        let _ = &w;
+        // The shortcut points into the stable folder (the same path for every version), and the file there is
+        // the one of this version.
+        let target = shortcut_script(w, "$s.TargetPath");
+        let stable = w.root().join("stable");
+        assert!(
+            target.to_lowercase().starts_with(&stable.to_string_lossy().to_lowercase()),
+            "the shortcut does not point into {}: {target}",
+            stable.display()
+        );
+        assert!(!target.contains(&want), "the shortcut still names the version folder: {target}");
+        let program = std::path::PathBuf::from(&target);
+        let theirs = w.package_dir("taco-editor", &a[0]).join(program.file_name().unwrap());
+        assert_eq!(
+            std::fs::read(&program).unwrap_or_else(|e| panic!("{}: {e}", program.display())),
+            std::fs::read(&theirs).unwrap_or_else(|e| panic!("{}: {e}", theirs.display())),
+            "the stable editor is not the file of version {}",
+            &a[0]
+        );
     }
     #[cfg(not(windows))]
     {
         let link = std::fs::read_link(w.bin_dir().join("taco")).expect("the launcher is a link");
         assert!(link.to_string_lossy().contains(&want), "the launcher points to {}", link.display());
         let desktop = read(&w.shortcut_dir().join("pl.taco.editor.desktop"));
-        assert!(desktop.contains(&want), "the .desktop file says:\n{desktop}");
+        let stable = w.root().join("stable").join("taco");
+        assert!(
+            desktop.contains("Exec=") && desktop.contains(&*stable.to_string_lossy()),
+            "the .desktop file does not point to {}:\n{desktop}",
+            stable.display()
+        );
+        assert!(!desktop.contains(&want), "the .desktop file still names the version folder:\n{desktop}");
+        let theirs = w.package_dir("taco-editor", &a[0]).join("taco");
+        assert_eq!(
+            std::fs::read(&stable).unwrap_or_else(|e| panic!("{}: {e}", stable.display())),
+            std::fs::read(&theirs).unwrap_or_else(|e| panic!("{}: {e}", theirs.display())),
+            "the stable editor is not the file of version {}",
+            &a[0]
+        );
     }
 });
 
