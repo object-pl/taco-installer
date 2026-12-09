@@ -315,6 +315,7 @@ fn uninstall_keeps_the_settings_unless_asked() {
         {
             assert!(fs::symlink_metadata(env.layout.bin_dir.join("taco")).is_err());
             assert!(!env.layout.shortcut_dir.join("pl.taco.editor.desktop").exists());
+            assert!(!env.layout.stable_dir().exists());
             assert!(!env.layout.autostart_dir.join("taco-tray.desktop").exists());
             assert!(!env.layout.icon_dir.join("hicolor/48x48/apps/taco.png").exists());
         }
